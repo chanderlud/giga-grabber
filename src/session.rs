@@ -1,6 +1,6 @@
 use crate::WorkerHandle;
 use crate::config::Config;
-use crate::worker::{Download, DownloadDriver, RunnerMessage, spawn_workers};
+use crate::worker::{Download, DownloadDriver, RunnerMessage, WorkerPool, spawn_workers};
 use anyhow::Context;
 use log::error;
 use std::collections::{HashMap, HashSet};
@@ -22,8 +22,7 @@ static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct TransferSession<D: DownloadDriver> {
     id: u64,
-    client: D,
-    config: Arc<Config>,
+    pool: Arc<WorkerPool<D>>,
     runner_sender: Option<TokioSender<RunnerMessage>>,
     download_sender: kanal::Sender<Download>,
     download_receiver: kanal::AsyncReceiver<Download>,
@@ -38,8 +37,7 @@ impl<D: DownloadDriver> TransferSession<D> {
 
         Self {
             id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
-            client,
-            config: Arc::new(config),
+            pool: WorkerPool::new(client, Arc::new(config)),
             runner_sender: None,
             download_sender,
             download_receiver: download_receiver.to_async(),
@@ -53,6 +51,16 @@ impl<D: DownloadDriver> TransferSession<D> {
         self.runner_sender = Some(runner_sender);
     }
 
+    #[cfg(any(feature = "gui", test))]
+    pub(crate) fn update_config(&mut self, client: D, config: Config) -> anyhow::Result<()> {
+        self.pool.update(client, config);
+        if self.worker.is_some() {
+            self.start_workers()?;
+        }
+
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn contains_transfer(&self, handle: &str) -> bool {
         self.transfers.contains_key(handle)
@@ -62,6 +70,7 @@ impl<D: DownloadDriver> TransferSession<D> {
         self.transfers.keys().cloned().collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn has_live_transfers(&self) -> bool {
         !self.transfers.is_empty()
     }
@@ -187,20 +196,25 @@ impl<D: DownloadDriver> TransferSession<D> {
             .runner_sender
             .clone()
             .context("runner sender not available")?;
-        let cancel = CancellationToken::new();
-
-        self.worker = Some(WorkerState {
-            handles: spawn_workers(
-                self.client.clone(),
-                self.config.clone(),
-                self.download_receiver.clone(),
-                self.download_sender.clone_async(),
-                (runner_sender, self.id),
-                cancel.clone(),
-                self.config.max_workers_bounded(),
-            ),
-            cancel,
+        let state = self.worker.get_or_insert_with(|| WorkerState {
+            handles: Vec::new(),
+            cancel: CancellationToken::new(),
         });
+        // Reuse existing tasks after a shrink. Admission enforces the current
+        // limit even while transfers started under the old limit are finishing.
+        let additional = self
+            .pool
+            .config()
+            .max_workers_bounded()
+            .saturating_sub(state.handles.len());
+        state.handles.extend(spawn_workers(
+            self.pool.clone(),
+            self.download_receiver.clone(),
+            self.download_sender.clone_async(),
+            (runner_sender, self.id),
+            state.cancel.clone(),
+            additional,
+        ));
 
         Ok(())
     }
@@ -234,6 +248,9 @@ impl WorkerState {
         }
     }
 }
+
+#[cfg(test)]
+mod limits_tests;
 
 #[cfg(test)]
 mod tests {
@@ -528,8 +545,211 @@ mod tests {
         session.abort_background();
     }
 
+    async fn drain_errors(
+        session: &mut TransferSession<FakeDriver>,
+        receiver: &mut tokio::sync::mpsc::Receiver<RunnerMessage>,
+    ) -> Vec<String> {
+        timeout(Duration::from_secs(5), async {
+            let mut errors = Vec::new();
+            while session.has_live_transfers() {
+                for event in session.handle_runner_message(next_message(receiver).await) {
+                    if let SessionEvent::Error(error) = event {
+                        errors.push(error);
+                    }
+                }
+            }
+            errors
+        })
+        .await
+        .expect("session did not drain")
+    }
+
     #[tokio::test]
-    async fn test_session_config_is_snapshotted_at_creation() {
+    async fn existing_worker_honors_lower_retry_limit_after_apply() {
+        let temp = TempDir::new().expect("temp dir");
+        let download = make_download("archive.zip", 4, temp.path().to_path_buf());
+        let driver = make_driver(vec![
+            DriverAction::Pause,
+            DriverAction::Fail("connection reset".into()),
+            DriverAction::Complete,
+        ]);
+        let config = Config {
+            max_workers: 1,
+            max_retries: 3,
+            min_retry_delay: Duration::ZERO,
+            max_retry_delay: Duration::ZERO,
+            ..Config::default()
+        };
+        let mut session = TransferSession::new(driver.clone(), config.clone());
+        let (sender, mut receiver) = channel(16);
+        session.set_runner_sender(sender);
+        session.add_downloads([download.clone()]).unwrap();
+        wait_for_paused(&download).await;
+
+        session
+            .update_config(
+                driver.clone(),
+                Config {
+                    max_retries: 1,
+                    ..config
+                },
+            )
+            .unwrap();
+        download.resume();
+        let errors = drain_errors(&mut session, &mut receiver).await;
+        session.finish().await;
+
+        assert_eq!(
+            errors,
+            ["connection reset", "Max retries reached for archive.zip"]
+        );
+        assert_eq!(
+            driver.call_count(),
+            2,
+            "retried after reaching the new limit"
+        );
+        assert!(!temp.path().join("archive.zip").try_exists().unwrap());
+    }
+
+    #[tokio::test]
+    async fn waiting_retry_rechecks_applied_limit_before_starting() {
+        let temp = TempDir::new().unwrap();
+        let waiting_dir = temp.path().join("retry");
+        let first = make_download("active.zip", 1024, temp.path().to_owned());
+        let retry = make_download("index.txt", 1024, waiting_dir.clone());
+        retry.set_retried().await;
+        let driver = make_driver(vec![DriverAction::Hang, DriverAction::Complete]);
+        let config = Config {
+            max_workers: 2,
+            concurrency_budget: 1,
+            min_retry_delay: Duration::ZERO,
+            max_retry_delay: Duration::ZERO,
+            ..Config::default()
+        };
+        let mut session = TransferSession::new(driver.clone(), config.clone());
+        let (sender, mut receiver) = channel(16);
+        session.set_runner_sender(sender);
+        session.add_downloads([first.clone()]).unwrap();
+        wait_for_driver_calls(&driver, 1).await;
+        session.add_downloads([retry]).unwrap();
+        // The worker creates the destination after checking retry eligibility
+        // and before acquiring capacity. The first file still holds the budget.
+        timeout(Duration::from_secs(5), async {
+            while !tokio::fs::try_exists(&waiting_dir).await.unwrap() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        session
+            .update_config(
+                driver.clone(),
+                Config {
+                    max_retries: 1,
+                    ..config
+                },
+            )
+            .unwrap();
+        first.cancel();
+        let errors = drain_errors(&mut session, &mut receiver).await;
+        session.finish().await;
+        assert_eq!(errors, ["Max retries reached for index.txt"]);
+        assert_eq!(driver.call_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn applying_shorter_backoff_releases_a_download_already_waiting_to_retry() {
+        let temp = TempDir::new().expect("temp dir");
+        let download = make_download("recording.flac", 4, temp.path().to_path_buf());
+        let driver = make_driver(vec![
+            DriverAction::Fail("connection reset".into()),
+            DriverAction::Complete,
+        ]);
+        let config = Config {
+            max_workers: 1,
+            min_retry_delay: Duration::from_secs(60),
+            max_retry_delay: Duration::from_secs(60),
+            ..Config::default()
+        };
+        let mut session = TransferSession::new(driver.clone(), config.clone());
+        let (sender, mut receiver) = channel(16);
+        session.set_runner_sender(sender);
+        session.add_downloads([download]).unwrap();
+        session.handle_runner_message(next_message(&mut receiver).await);
+        let events = session.handle_runner_message(next_message(&mut receiver).await);
+        assert!(matches!(events.as_slice(), [SessionEvent::Error(e)] if e == "connection reset"));
+
+        session
+            .update_config(
+                driver.clone(),
+                Config {
+                    min_retry_delay: Duration::ZERO,
+                    max_retry_delay: Duration::ZERO,
+                    ..config
+                },
+            )
+            .unwrap();
+        let errors = drain_errors(&mut session, &mut receiver).await;
+        session.finish().await;
+
+        assert!(errors.is_empty(), "unexpected retry errors: {errors:?}");
+        assert_eq!(driver.call_count(), 2);
+        assert_eq!(
+            std::fs::read(temp.path().join("recording.flac")).unwrap(),
+            b"fake"
+        );
+    }
+
+    #[tokio::test]
+    async fn resumed_and_appended_downloads_use_the_rebuilt_client_after_apply() {
+        let temp = TempDir::new().expect("temp dir");
+        let first = make_download("concert.flac", 4, temp.path().to_path_buf());
+        let second = make_download("cover.jpg", 4, temp.path().to_path_buf());
+        let original = make_driver(vec![DriverAction::Pause]);
+        let rebuilt = make_driver(vec![DriverAction::Complete, DriverAction::Complete]);
+        let config = Config {
+            max_workers: 1,
+            ..Config::default()
+        };
+        let mut session = TransferSession::new(original.clone(), config.clone());
+        let (sender, mut receiver) = channel(16);
+        session.set_runner_sender(sender);
+        session.add_downloads([first.clone()]).unwrap();
+        wait_for_paused(&first).await;
+
+        session
+            .update_config(
+                rebuilt.clone(),
+                Config {
+                    timeout: config.timeout + Duration::from_secs(1),
+                    ..config
+                },
+            )
+            .unwrap();
+        session.add_downloads([second]).unwrap();
+        first.resume();
+        let errors = drain_errors(&mut session, &mut receiver).await;
+        session.finish().await;
+
+        assert!(errors.is_empty(), "unexpected download errors: {errors:?}");
+        assert_eq!(
+            rebuilt.call_count(),
+            2,
+            "both downloads must use the rebuilt client"
+        );
+        assert_eq!(
+            original.call_count(),
+            1,
+            "only the pre-Apply attempt uses the original"
+        );
+        for name in ["concert.flac", "cover.jpg"] {
+            assert_eq!(std::fs::read(temp.path().join(name)).unwrap(), b"fake");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_session_uses_live_config_updates_for_active_transfers() {
         let temp = TempDir::new().expect("temp dir");
         let first = make_download("snapshot-first.bin", 1024, temp.path().to_path_buf());
         let second = make_download("snapshot-second.bin", 1024, temp.path().to_path_buf());
@@ -543,11 +763,8 @@ mod tests {
         let mut session = TransferSession::new(driver.clone(), config.clone());
         session.set_runner_sender(runner_sender);
 
-        let mut mutated = config;
-        mutated.max_workers = 9;
-
         session
-            .add_downloads(vec![first.clone(), second.clone()])
+            .add_downloads(vec![first.clone()])
             .expect("queue downloads");
 
         let events = session.handle_runner_message(next_message(&mut runner_receiver).await);
@@ -557,16 +774,20 @@ mod tests {
         ));
         wait_for_driver_calls(&driver, 1).await;
         assert_eq!(session.active_count(), 1);
-        assert_eq!(session.pending_count(), 1);
+        assert_eq!(session.pending_count(), 0);
 
-        timeout(
-            Duration::from_millis(200),
-            next_message(&mut runner_receiver),
-        )
-        .await
-        .expect_err("second download should not start while max_workers stays snapshotted at 1");
-
-        first.stop.cancel();
+        session
+            .update_config(
+                driver.clone(),
+                Config {
+                    max_workers: 2,
+                    ..config
+                },
+            )
+            .expect("apply updated configuration");
+        session
+            .add_downloads(vec![second.clone()])
+            .expect("queue second download after applying configuration");
 
         timeout(Duration::from_secs(3), async {
             loop {
@@ -582,7 +803,8 @@ mod tests {
         .await
         .expect("second download never became active");
 
+        second.stop.cancel();
+        first.stop.cancel();
         session.finish().await;
-        assert_eq!(mutated.max_workers, 9);
     }
 }

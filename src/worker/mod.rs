@@ -12,12 +12,14 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::fs::{create_dir_all, metadata, rename, try_exists};
 use tokio::sync::mpsc::Sender;
-use tokio::sync::{Mutex, RwLock, Semaphore, watch};
+use tokio::sync::{Mutex, RwLock, watch};
 use tokio::time::{Instant, sleep};
 use tokio::{select, spawn};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) mod mega_client;
+mod pool;
+pub(crate) use pool::WorkerPool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PauseState {
@@ -239,27 +241,21 @@ impl DownloadDriver for MegaClient {
 
 /// spawns worker tasks
 pub(crate) fn spawn_workers<D: DownloadDriver>(
-    client: D,
-    config: Arc<Config>,
+    pool: Arc<WorkerPool<D>>,
     receiver: kanal::AsyncReceiver<Download>,
     download_sender: kanal::AsyncSender<Download>,
     runner: RunnerChannel,
     cancellation_token: CancellationToken,
     workers: usize,
 ) -> Vec<WorkerHandle> {
-    let budget = config.weighted_concurrency_budget();
-    let concurrency_sem = Arc::new(Semaphore::new(budget));
-
     (0..workers)
         .map(|_| {
             spawn(worker(
-                client.clone(),
-                config.clone(),
+                pool.clone(),
                 receiver.clone(),
                 download_sender.clone(),
                 runner.clone(),
                 cancellation_token.clone(),
-                concurrency_sem.clone(),
             ))
         })
         .collect()
@@ -267,14 +263,12 @@ pub(crate) fn spawn_workers<D: DownloadDriver>(
 
 /// downloads one file at a time from the channel
 /// may be canceled at any time by the token
-pub(crate) async fn worker<D: DownloadDriver>(
-    client: D,
-    config: Arc<Config>,
+async fn worker<D: DownloadDriver>(
+    pool: Arc<WorkerPool<D>>,
     receiver: kanal::AsyncReceiver<Download>,
     download_sender: kanal::AsyncSender<Download>,
     runner: RunnerChannel,
     cancellation_token: CancellationToken,
-    concurrency_sem: Arc<Semaphore>,
 ) -> anyhow::Result<()> {
     let (message_sender, session_id) = runner;
 
@@ -307,7 +301,8 @@ pub(crate) async fn worker<D: DownloadDriver>(
                 }
 
                 let since_last_retry = download.last_tried_at.lock().await.as_ref().map(|i| i.elapsed());
-                if let Some(elapsed) = since_last_retry {
+                let retry_policy = if let Some(elapsed) = since_last_retry {
+                    let config = pool.config();
                     let retries = download.retries.load(Ordering::Relaxed);
                     match retry_decision(elapsed, retries, &config) {
                         RetryDecision::Wait => {
@@ -319,9 +314,7 @@ pub(crate) async fn worker<D: DownloadDriver>(
                             download_sender.send(download).await?;
                             continue;
                         }
-                        RetryDecision::TryNow => {
-                            // proceed
-                        }
+                        RetryDecision::TryNow => Some(config),
                         RetryDecision::GiveUp => {
                             // report the error to the UI
                             message_sender
@@ -343,7 +336,9 @@ pub(crate) async fn worker<D: DownloadDriver>(
                             continue;
                         }
                     }
-                }
+                } else {
+                    None
+                };
 
                 // create file path for the node
                 let file_path = download.destination_path();
@@ -366,25 +361,17 @@ pub(crate) async fn worker<D: DownloadDriver>(
                     continue;
                 }
 
-                // figure out size & weight before downloading.
-                let size_bytes = download.node.size;
-                let weight = config.download_weight(size_bytes);
-
-                // acquire weighted permits, but be cancel-aware.
-                let _permits = {
-                    let sem = concurrency_sem.clone();
-                    select! {
-                        _ = cancellation_token.cancelled() => {
-                            break;
-                        }
-                        _ = download.stop.cancelled() => {
-                            continue;
-                        }
-                        res = sem.acquire_many_owned(weight as u32) => {
-                            res?
-                        }
-                    }
+                let (client, _permit) = select! {
+                    _ = cancellation_token.cancelled() => break,
+                    _ = download.stop.cancelled() => continue,
+                    admitted = pool.acquire(download.node.size) => admitted,
                 };
+
+                // Apply may have changed retry eligibility while capacity was full.
+                if retry_policy.is_some_and(|old| !Arc::ptr_eq(&old, &pool.config())) {
+                    download_sender.send(download).await?;
+                    continue;
+                }
 
                 // mark the download as started
                 download.start().await;

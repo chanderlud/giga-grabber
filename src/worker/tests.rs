@@ -1,5 +1,5 @@
 use super::fake::{DriverAction, FakeDriver};
-use super::{Download, PauseState, RunnerMessage, spawn_workers};
+use super::{Download, PauseState, RunnerMessage, WorkerPool, spawn_workers};
 use crate::MegaFile;
 use crate::config::Config;
 use crate::mega_client::{MegaClient, Node};
@@ -85,6 +85,7 @@ struct FixtureState {
     saw_non_zero_range: Arc<AtomicBool>,
     download_requests: Arc<AtomicUsize>,
     phase: Arc<AtomicUsize>,
+    release_response: Arc<tokio::sync::Notify>,
 }
 
 async fn wait_for_fixture_phase(state: &FixtureState, target: usize) {
@@ -131,6 +132,7 @@ async fn spawn_local_mega_fixture(
         saw_non_zero_range: Arc::new(AtomicBool::new(false)),
         download_requests: Arc::new(AtomicUsize::new(0)),
         phase: Arc::new(AtomicUsize::new(0)),
+        release_response: Arc::default(),
     };
     let state_for_task = state.clone();
     let shutdown = CancellationToken::new();
@@ -261,7 +263,7 @@ async fn spawn_local_mega_fixture(
 
             if request_index == 0 {
                 state_for_task.phase.store(1, Ordering::SeqCst);
-                sleep(Duration::from_millis(500)).await;
+                state_for_task.release_response.notified().await;
             }
 
             let _ = socket.write_all(headers.as_bytes()).await;
@@ -273,7 +275,7 @@ async fn spawn_local_mega_fixture(
                 let _ = socket.write_all(&payload[..first_chunk]).await;
                 let _ = socket.flush().await;
                 state_for_task.phase.store(3, Ordering::SeqCst);
-                sleep(Duration::from_millis(500)).await;
+                state_for_task.release_response.notified().await;
                 let _ = socket.write_all(&payload[first_chunk..]).await;
                 let _ = socket.flush().await;
             } else {
@@ -414,8 +416,7 @@ async fn test_real_mega_client_pause_during_send_and_stream_then_resume_and_comp
     let mega = MegaClient::with_origin(reqwest::Client::new(), base_url);
 
     let workers = spawn_workers(
-        mega,
-        config,
+        WorkerPool::new(mega, config),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -436,6 +437,7 @@ async fn test_real_mega_client_pause_during_send_and_stream_then_resume_and_comp
     wait_for_fixture_phase(&fixture_state, 1).await;
     download.pause();
     wait_for_paused(&download).await;
+    fixture_state.release_response.notify_one();
     download.resume();
 
     assert!(matches!(
@@ -448,6 +450,7 @@ async fn test_real_mega_client_pause_during_send_and_stream_then_resume_and_comp
     wait_for_downloaded_at_least(&download, 1_100_000).await;
     download.pause();
     wait_for_paused(&download).await;
+    fixture_state.release_response.notify_one();
     download.resume();
 
     assert!(matches!(
@@ -535,8 +538,7 @@ async fn test_real_mega_client_509_pauses_without_retrying() {
     let mega = MegaClient::with_origin(reqwest::Client::new(), base_url);
 
     let workers = spawn_workers(
-        mega,
-        config,
+        WorkerPool::new(mega, config),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -590,8 +592,7 @@ async fn test_single_download_completes() {
     let config = Arc::new(Config::default());
 
     let workers = spawn_workers(
-        driver.clone(),
-        config,
+        WorkerPool::new(driver.clone(), config),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -637,8 +638,7 @@ async fn test_download_already_complete() {
     let cancel = CancellationToken::new();
     let config = Arc::new(Config::default());
     let workers = spawn_workers(
-        driver.clone(),
-        config,
+        WorkerPool::new(driver.clone(), config),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -675,8 +675,7 @@ async fn test_cancel_before_active() {
     let cancel = CancellationToken::new();
     let config = Arc::new(Config::default());
     let workers = spawn_workers(
-        driver.clone(),
-        config,
+        WorkerPool::new(driver.clone(), config),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -708,8 +707,7 @@ async fn test_cancel_while_active() {
     let cancel = CancellationToken::new();
     let config = Arc::new(Config::default());
     let workers = spawn_workers(
-        driver,
-        config,
+        WorkerPool::new(driver, config),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -748,8 +746,7 @@ async fn test_pause_and_resume() {
     let cancel = CancellationToken::new();
     let config = Arc::new(Config::default());
     let workers = spawn_workers(
-        driver,
-        config,
+        WorkerPool::new(driver, config),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -796,8 +793,7 @@ async fn test_download_paused_before_enqueue_waits_for_explicit_resume() {
     let (message_sender, mut message_receiver) = channel(32);
     let cancel = CancellationToken::new();
     let workers = spawn_workers(
-        driver.clone(),
-        Arc::new(Config::default()),
+        WorkerPool::new(driver.clone(), Arc::new(Config::default())),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -849,8 +845,7 @@ async fn test_quick_pause_then_single_resume_requeues_and_completes() {
     let cancel = CancellationToken::new();
     let config = Arc::new(Config::default());
     let workers = spawn_workers(
-        driver.clone(),
-        config,
+        WorkerPool::new(driver.clone(), config),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -893,8 +888,7 @@ async fn test_pause_then_cancel() {
     let cancel = CancellationToken::new();
     let config = Arc::new(Config::default());
     let workers = spawn_workers(
-        driver,
-        config,
+        WorkerPool::new(driver, config),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -937,8 +931,7 @@ async fn test_cancel_during_pause_requeue_emits_single_inactive_and_clears_activ
     let cancel = CancellationToken::new();
     let config = Arc::new(Config::default());
     let workers = spawn_workers(
-        driver.clone(),
-        config,
+        WorkerPool::new(driver.clone(), config),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -1052,8 +1045,7 @@ async fn test_retry_on_error() {
     };
 
     let workers = spawn_workers(
-        driver.clone(),
-        Arc::new(config),
+        WorkerPool::new(driver.clone(), Arc::new(config)),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -1094,8 +1086,7 @@ async fn test_cancel_during_retry_requeue_emits_single_inactive_and_clears_activ
         ..Default::default()
     });
     let workers = spawn_workers(
-        driver.clone(),
-        config,
+        WorkerPool::new(driver.clone(), config),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -1205,8 +1196,7 @@ async fn test_rename_failure_is_reported_and_not_marked_inactive_immediately() {
     };
 
     let workers = spawn_workers(
-        driver,
-        Arc::new(config),
+        WorkerPool::new(driver, Arc::new(config)),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -1271,8 +1261,7 @@ async fn test_max_retries_exceeded() {
     };
 
     let workers = spawn_workers(
-        driver.clone(),
-        Arc::new(config),
+        WorkerPool::new(driver.clone(), Arc::new(config)),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -1322,8 +1311,7 @@ async fn test_global_cancel_stops_all_workers() {
     let config = Arc::new(Config::default());
 
     let workers = spawn_workers(
-        driver,
-        config,
+        WorkerPool::new(driver, config),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -1371,8 +1359,7 @@ async fn test_concurrency_semaphore_limits() {
         ..Default::default()
     };
     let workers = spawn_workers(
-        driver,
-        Arc::new(config),
+        WorkerPool::new(driver, Arc::new(config)),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -1425,8 +1412,7 @@ async fn test_pause_resume_race_no_lost_wakeup() {
     let config = Arc::new(Config::default());
 
     let workers = spawn_workers(
-        driver,
-        config,
+        WorkerPool::new(driver, config),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),
@@ -1478,8 +1464,7 @@ async fn test_multiple_workers_drain_queue() {
     let config = Arc::new(Config::default());
 
     let workers = spawn_workers(
-        driver,
-        config,
+        WorkerPool::new(driver, config),
         download_receiver,
         download_sender.clone(),
         (message_sender, 0),

@@ -406,55 +406,42 @@ impl App {
                 }
                 Task::none()
             }
-            Message::Settings(msg) => {
-                match self.settings.update(msg) {
-                    SettingsAction::None => Task::none(),
-                    SettingsAction::ConfigSaved => {
-                        self.persist_download_sessions =
-                            self.settings.config.persist_download_sessions;
-                        if !self.persist_download_sessions {
-                            self.remove_persisted_session();
-                        }
-                        Task::none()
+            Message::Settings(msg) => match self.settings.update(msg) {
+                SettingsAction::None => Task::none(),
+                SettingsAction::ConfigSaved => {
+                    self.persist_download_sessions = self.settings.config.persist_download_sessions;
+                    if !self.persist_download_sessions {
+                        self.remove_persisted_session();
                     }
-                    SettingsAction::CheckForUpdates => Self::check_for_updates(true),
-                    SettingsAction::RebuildRequired(config) => {
-                        // if the worker is active, do not rebuild
-                        if self
-                            .session
-                            .as_ref()
-                            .is_some_and(TransferSession::has_live_transfers)
+                    Task::none()
+                }
+                SettingsAction::CheckForUpdates => Self::check_for_updates(true),
+                SettingsAction::RebuildRequired(config) => match mega_builder(&config) {
+                    Ok(mega) => {
+                        if let Some(session) = &mut self.session
+                            && let Err(error) = session.update_config(mega.clone(), config.clone())
                         {
-                            self.error_modal = Some(
-                                "Cannot apply these configuration changes while downloads are active"
-                                    .to_string(),
-                            );
+                            self.error_modal = Some(format!(
+                                "Failed to apply active download configuration: {error}"
+                            ));
                             return Task::none();
                         }
 
-                        // build a new mega client
-                        match mega_builder(&config) {
-                            Ok(mega) => {
-                                self.mega = mega; // set the new mega client
-                                self.settings = Settings::new(config.clone());
-                                self.settings.set_rebuild_available(false);
-                                Task::perform(async {}, |_| {
-                                    Message::Settings(SettingsMessage::SaveConfig)
-                                }) // save the config
-                            }
-                            Err(error) => {
-                                self.error_modal =
-                                    Some(format!("Failed to build mega client: {}", error));
-                                Task::none()
-                            }
-                        }
-                    }
-                    SettingsAction::ShowError(error) => {
-                        self.error_modal = Some(error);
+                        self.mega = mega;
+                        self.settings = Settings::new(config.clone());
+                        self.settings.set_rebuild_available(false);
                         Task::none()
                     }
+                    Err(error) => {
+                        self.error_modal = Some(format!("Failed to build mega client: {}", error));
+                        Task::none()
+                    }
+                },
+                SettingsAction::ShowError(error) => {
+                    self.error_modal = Some(error);
+                    Task::none()
                 }
-            }
+            },
             Message::ClearFiles => {
                 self.file_handles.clear(); // clear file handles tracking
                 self.choose_files = None;
@@ -811,6 +798,97 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn settings_apply_routes_an_active_download_retry_through_the_new_proxy()
+    -> anyhow::Result<()> {
+        use super::{App, Config, Import, Message, Route, Settings, SettingsMessage, mega_builder};
+        use crate::{ProxyMode, TransferSession};
+        use anyhow::{Context, ensure};
+        use std::time::Duration;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio::time::timeout;
+
+        async fn accept_connect(listener: &TcpListener) -> anyhow::Result<TcpStream> {
+            let (mut stream, _) = listener.accept().await?;
+            let mut request_line = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut request_line)
+                .await?;
+            ensure!(
+                request_line.starts_with("CONNECT "),
+                "received {request_line:?}"
+            );
+            Ok(stream)
+        }
+
+        let original = TcpListener::bind("127.0.0.1:0").await?;
+        let applied = TcpListener::bind("127.0.0.1:0").await?;
+        let config = Config {
+            proxy_mode: ProxyMode::Single,
+            proxies: vec![format!("http://{}", original.local_addr()?).parse()?],
+            max_workers: 1,
+            max_retries: 2,
+            min_retry_delay: Duration::ZERO,
+            max_retry_delay: Duration::ZERO,
+            check_for_updates: false,
+            ..Config::default()
+        };
+        let mega = mega_builder(&config)?;
+        let mut session = TransferSession::new(mega.clone(), config.clone());
+        let (sender, _receiver) = tokio::sync::mpsc::channel(16);
+        session.set_runner_sender(sender.clone());
+        let mut app = App {
+            settings: Settings::new(config),
+            import: Import::new(),
+            choose_files: None,
+            home: Home::new(),
+            mega,
+            session: Some(session),
+            runner_sender: Some(sender),
+            file_handles: HashSet::new(),
+            download_records: HashMap::new(),
+            persist_download_sessions: false,
+            restore_started: false,
+            close_pending: false,
+            route: Route::Settings,
+            error_modal: None,
+            update_release: None,
+        };
+        let temp = tempfile::tempdir()?;
+        let download = Download::new(&MegaFile::new(
+            Node::test_file("A1b2C3", "concert.flac", 2_097_152),
+            temp.path().to_path_buf(),
+        ));
+        app.session.as_mut().unwrap().add_downloads([download])?;
+
+        let deadline = Duration::from_secs(5);
+        let observation = timeout(deadline, async {
+            let mut first = accept_connect(&original).await?;
+            let proxy_url = format!("http://{}", applied.local_addr()?);
+            let _ = app.update(Message::Settings(SettingsMessage::ProxyUrlChanged(proxy_url)));
+            let _ = app.update(Message::Settings(SettingsMessage::RebuildMega));
+            ensure!(app.error_modal.is_none(), "Apply failed: {:?}", app.error_modal);
+
+            // Refuse the tunnel only after Apply, so the existing worker retries the same file.
+            first.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n").await?;
+            tokio::select! {
+                result = accept_connect(&applied) => { result?; }
+                _ = original.accept() => anyhow::bail!("the retry used the original proxy after Apply"),
+            }
+            Ok(())
+        }).await;
+
+        let session = app
+            .session
+            .as_mut()
+            .context("Apply removed the active session")?;
+        timeout(deadline, session.finish())
+            .await
+            .context("worker did not stop")?;
+        observation.context("timed out waiting for the transfer's proxy CONNECT")?
+    }
 
     #[test]
     fn accepted_queue_records_keep_restore_provenance() {

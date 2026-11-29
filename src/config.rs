@@ -176,10 +176,10 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn download_weight(&self, size_bytes: u64) -> usize {
+    pub(crate) fn download_weight(size_bytes: u64) -> usize {
         const MB: u64 = 1024 * 1024;
 
-        let raw_weight = if size_bytes < 5 * MB {
+        if size_bytes < 5 * MB {
             1
         } else if size_bytes < 20 * MB {
             2
@@ -187,11 +187,7 @@ impl Config {
             5
         } else {
             10
-        };
-
-        // never allow weight > budget
-        let budget = self.weighted_concurrency_budget().max(1);
-        raw_weight.min(budget)
+        }
     }
 
     #[cfg(feature = "gui")]
