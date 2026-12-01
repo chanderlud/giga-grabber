@@ -64,7 +64,7 @@ Options:
 ### Customization and themes
 Hide the parts of the downloads page you don't need, choose a layout preset, style the live graphs, and switch between themes.
 
-![Switching graph styles, layout presets, and themes](https://chanchan.dev/cdn-cgi/image/width=828,fit=scale-down,format=auto/images/projects/giga-grabber/customization.gif)
+![Switching graph styles, layout presets, and themes](https://chanchan.dev/images/projects/giga-grabber/customization.gif)
 
 ### Settings
 ![Graph settings with a live preview](https://chanchan.dev/cdn-cgi/image/width=828,fit=scale-down,format=auto/images/projects/giga-grabber/settings.png)
