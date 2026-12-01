@@ -1,9 +1,13 @@
 use crate::ProxyMode;
 use crate::app::MONOSPACE;
+use crate::app::components::metric_graph;
 use crate::app::helpers::{UrlStatus, pad_usize};
 use crate::app::screens::X_ICON;
 use crate::app::styles;
-use crate::config::{Config, MAX_CONCURRENCY, MAX_MAX_WORKERS, MIN_CONCURRENCY, MIN_MAX_WORKERS};
+use crate::config::{
+    Config, GraphColors, GraphHeight, GraphPlacement, GraphStyle, GraphWindow, LayoutPreset,
+    LayoutToggle, MAX_CONCURRENCY, MAX_MAX_WORKERS, MIN_CONCURRENCY, MIN_MAX_WORKERS,
+};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, button, checkbox, container, pick_list, scrollable, slider, space, svg, text,
@@ -41,8 +45,13 @@ pub(crate) enum Message {
     RebuildMega,
     CheckForUpdatesChanged(bool),
     PersistDownloadSessionsChanged(bool),
-    ShowProgressBarsChanged(bool),
-    ShowDownloadSizesChanged(bool),
+    LayoutToggled(LayoutToggle, bool),
+    LayoutPresetSelected(LayoutPreset),
+    GraphStyleChanged(GraphStyle),
+    GraphWindowChanged(GraphWindow),
+    GraphHeightChanged(GraphHeight),
+    GraphPlacementChanged(GraphPlacement),
+    GraphColorsChanged(GraphColors),
     CheckForUpdates,
 }
 
@@ -161,12 +170,32 @@ impl Settings {
                 self.config.persist_download_sessions = enabled;
                 Action::None
             }
-            Message::ShowProgressBarsChanged(enabled) => {
-                self.config.show_progress_bars = enabled;
+            Message::LayoutToggled(toggle, enabled) => {
+                self.config.layout.set(toggle, enabled);
                 Action::None
             }
-            Message::ShowDownloadSizesChanged(enabled) => {
-                self.config.show_download_sizes = enabled;
+            Message::LayoutPresetSelected(preset) => {
+                self.config.layout.apply_preset(preset);
+                Action::None
+            }
+            Message::GraphStyleChanged(style) => {
+                self.config.layout.graphs.style = style;
+                Action::None
+            }
+            Message::GraphWindowChanged(window) => {
+                self.config.layout.graphs.window = window;
+                Action::None
+            }
+            Message::GraphHeightChanged(height) => {
+                self.config.layout.graphs.height = height;
+                Action::None
+            }
+            Message::GraphPlacementChanged(placement) => {
+                self.config.layout.graphs.placement = placement;
+                Action::None
+            }
+            Message::GraphColorsChanged(colors) => {
+                self.config.layout.graphs.colors = colors;
                 Action::None
             }
             Message::ProxyModeChanged(proxy_mode) => {
@@ -333,17 +362,7 @@ impl Settings {
                         .width(Length::Fixed(170_f32))
                         .style(styles::pick_list::default),
                     ),
-            )
-            .push(self.settings_checkbox(
-                "Show download progress bars",
-                self.config.show_progress_bars,
-                Message::ShowProgressBarsChanged,
-            ))
-            .push(self.settings_checkbox(
-                "Show download sizes",
-                self.config.show_download_sizes,
-                Message::ShowDownloadSizesChanged,
-            ));
+            );
 
         container(
             Column::new()
@@ -358,7 +377,9 @@ impl Settings {
                                     .width(Length::Fill)
                                     .push(network_settings)
                                     .push(general_settings)
-                                    .push(ui_customization),
+                                    .push(ui_customization)
+                                    .push(self.downloads_page_settings())
+                                    .push(self.graph_settings()),
                             )
                             .width(Length::Fill)
                             .max_width(SETTINGS_CONTENT_MAX_WIDTH),
@@ -386,6 +407,122 @@ impl Settings {
                 ),
         )
         .into()
+    }
+
+    fn downloads_page_settings(&self) -> Element<'_, Message> {
+        let active_preset = self.config.layout.matching_preset();
+        let presets = LayoutPreset::ALL.into_iter().fold(
+            Row::new().spacing(6).align_y(Alignment::Center),
+            |row, preset| {
+                row.push(
+                    button(text(preset.to_string()).align_x(Horizontal::Center))
+                        .width(Length::Fixed(82_f32))
+                        .style(styles::button::chip(active_preset == Some(preset)))
+                        .on_press(Message::LayoutPresetSelected(preset)),
+                )
+            },
+        );
+
+        [
+            ("Progress bars", LayoutToggle::ProgressBars),
+            ("Download sizes", LayoutToggle::DownloadSizes),
+            ("Transfer speeds", LayoutToggle::DownloadSpeeds),
+            ("Pause and cancel buttons", LayoutToggle::DownloadControls),
+            ("Pause All and Cancel All", LayoutToggle::BulkControls),
+            ("Data used counter", LayoutToggle::DataUsed),
+            ("Error log", LayoutToggle::ErrorLog),
+            ("Compact rows", LayoutToggle::CompactDownloads),
+        ]
+        .into_iter()
+        .fold(
+            Column::new()
+                .spacing(8)
+                .push(text("Downloads Page").size(20))
+                .push(
+                    Row::new()
+                        .height(Length::Fixed(30_f32))
+                        .align_y(Alignment::Center)
+                        .push(space::horizontal().width(Length::Fixed(8_f32)))
+                        .push(text("Preset"))
+                        .push(space::horizontal())
+                        .push(presets),
+                ),
+            |column, (label, toggle)| column.push(self.layout_checkbox(label, toggle)),
+        )
+        .into()
+    }
+
+    fn graph_settings(&self) -> Element<'_, Message> {
+        let graphs = self.config.layout.graphs;
+        let mut column = Column::new()
+            .spacing(8)
+            .push(text("Graphs").size(20))
+            .push(self.layout_checkbox("Show live graphs", LayoutToggle::Graphs));
+
+        if !graphs.enabled {
+            return column.into();
+        }
+
+        column = column
+            .push(self.layout_checkbox("Throughput", LayoutToggle::ThroughputGraph))
+            .push(self.layout_checkbox("Requests per second", LayoutToggle::RequestsGraph))
+            .push(self.layout_checkbox("Active downloads", LayoutToggle::ActiveDownloadsGraph))
+            .push(self.settings_picklist(
+                "Style",
+                GraphStyle::ALL,
+                Some(graphs.style),
+                Message::GraphStyleChanged,
+            ))
+            .push(self.settings_picklist(
+                "Time window",
+                GraphWindow::ALL,
+                Some(graphs.window),
+                Message::GraphWindowChanged,
+            ))
+            .push(self.settings_picklist(
+                "Height",
+                GraphHeight::ALL,
+                Some(graphs.height),
+                Message::GraphHeightChanged,
+            ))
+            .push(self.settings_picklist(
+                "Placement",
+                GraphPlacement::ALL,
+                Some(graphs.placement),
+                Message::GraphPlacementChanged,
+            ))
+            .push(self.settings_picklist(
+                "Colors",
+                GraphColors::ALL,
+                Some(graphs.colors),
+                Message::GraphColorsChanged,
+            ))
+            .push(self.layout_checkbox("Grid lines", LayoutToggle::GraphGrid))
+            .push(self.layout_checkbox("Smooth lines", LayoutToggle::SmoothGraphs));
+
+        if graphs.shows_any_metric() {
+            column = column.push(
+                Column::new()
+                    .spacing(6)
+                    .padding([4, 0])
+                    .push(
+                        Row::new()
+                            .push(space::horizontal().width(Length::Fixed(8_f32)))
+                            .push(text("Preview").size(13)),
+                    )
+                    .push(metric_graph::preview_graphs(graphs)),
+            );
+        }
+
+        column.into()
+    }
+
+    fn layout_checkbox<'a>(&self, label: &'a str, toggle: LayoutToggle) -> Element<'a, Message> {
+        self.settings_checkbox(
+            label,
+            self.config.layout.is_enabled(toggle),
+            move |enabled| Message::LayoutToggled(toggle, enabled),
+        )
     }
 
     fn settings_slider<'a>(
@@ -447,7 +584,7 @@ impl Settings {
         &self,
         label: &'a str,
         is_checked: bool,
-        on_toggle: fn(bool) -> Message,
+        on_toggle: impl Fn(bool) -> Message + 'a,
     ) -> Element<'a, Message> {
         Row::new()
             .height(Length::Fixed(30_f32))
@@ -537,7 +674,10 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::{Action, Message, Settings};
-    use crate::config::Config;
+    use crate::config::{
+        Config, GraphColors, GraphHeight, GraphPlacement, GraphStyle, GraphWindow, LayoutPreset,
+        LayoutToggle,
+    };
 
     #[test]
     fn download_session_restore_is_disabled_by_default_and_toggleable() {
@@ -556,16 +696,63 @@ mod tests {
         let mut settings = Settings::new(Config::default());
 
         assert!(matches!(
-            settings.update(Message::ShowProgressBarsChanged(false)),
+            settings.update(Message::LayoutToggled(LayoutToggle::ProgressBars, false)),
             Action::None
         ));
         assert!(matches!(
-            settings.update(Message::ShowDownloadSizesChanged(false)),
+            settings.update(Message::LayoutToggled(LayoutToggle::DownloadSizes, false)),
             Action::None
         ));
-        assert!(!settings.config.show_progress_bars);
-        assert!(!settings.config.show_download_sizes);
+        assert!(!settings.config.layout.show_progress_bars);
+        assert!(!settings.config.layout.show_download_sizes);
         assert!(!settings.rebuild_available);
+    }
+
+    #[test]
+    fn graph_options_apply_live_without_rebuilding_the_client() {
+        let mut settings = Settings::new(Config::default());
+
+        for message in [
+            Message::LayoutToggled(LayoutToggle::Graphs, true),
+            Message::GraphStyleChanged(GraphStyle::Bars),
+            Message::GraphWindowChanged(GraphWindow::TwoMinutes),
+            Message::GraphHeightChanged(GraphHeight::Large),
+            Message::GraphPlacementChanged(GraphPlacement::AboveDownloads),
+            Message::GraphColorsChanged(GraphColors::Accent),
+        ] {
+            assert!(matches!(settings.update(message), Action::None));
+        }
+
+        let graphs = settings.config.layout.graphs;
+        assert!(graphs.enabled);
+        assert_eq!(graphs.style, GraphStyle::Bars);
+        assert_eq!(graphs.window, GraphWindow::TwoMinutes);
+        assert_eq!(graphs.height, GraphHeight::Large);
+        assert_eq!(graphs.placement, GraphPlacement::AboveDownloads);
+        assert_eq!(graphs.colors, GraphColors::Accent);
+        assert!(!settings.rebuild_available);
+    }
+
+    #[test]
+    fn presets_and_reset_restore_the_classic_layout() {
+        let mut settings = Settings::new(Config::default());
+
+        settings.update(Message::LayoutPresetSelected(LayoutPreset::Minimal));
+        assert_eq!(
+            settings.config.layout.matching_preset(),
+            Some(LayoutPreset::Minimal)
+        );
+        assert!(!settings.config.layout.show_error_log);
+
+        settings.update(Message::LayoutPresetSelected(LayoutPreset::Dashboard));
+        assert!(settings.config.layout.graphs.enabled);
+
+        settings.update(Message::ResetConfig);
+        assert_eq!(
+            settings.config.layout.matching_preset(),
+            Some(LayoutPreset::Classic)
+        );
+        assert!(!settings.config.layout.graphs.enabled);
     }
 
     #[test]

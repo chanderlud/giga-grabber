@@ -4,6 +4,7 @@ A fast and stable [Mega](https://mega.nz) downloader using Reqwest for HTTP and 
 ## Features
 - Concurrent downloads with customizable concurrency budget to optimize performance across all file sizes.
 - Exponential backoff & timeouts, per-file cancellation & pausing, and other quality of life features.
+- A customizable downloads page: hide the columns, controls, and panels you don't need, or turn on live throughput, request, and active-download graphs.
 - In the event of a crash or other failure, partial downloads can be resumed with minimal data loss.
 - End-to-end encryption for all downloads.
 - Download speeds can exceed 70MB/s on a single worker in ideal conditions.

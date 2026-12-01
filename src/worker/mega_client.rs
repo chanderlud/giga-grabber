@@ -148,6 +148,7 @@ impl MegaClient {
         download: &Download,
         dest_path: &Path,
     ) -> Result<bool> {
+        download.record_request();
         let (download_url, remote_size) = self.get_download_url(&download.node).await?;
 
         // figure out resume offset & open file accordingly
@@ -207,6 +208,7 @@ impl MegaClient {
 
         let mut pause_receiver = download.pause_receiver();
 
+        download.record_request();
         let resp = select! {
             _ = pause_loop(&mut pause_receiver) => {
                 // Pause may have been resumed concurrently; only persist Paused

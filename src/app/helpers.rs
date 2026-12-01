@@ -203,14 +203,15 @@ pub(crate) fn icon_button<M: Clone + 'static>(
     icon: &'static [u8],
     message: M,
     style: impl Fn(&Theme, Status) -> Style + 'static,
+    size: f32,
 ) -> Element<'static, M> {
     button(
         svg(svg::Handle::from_memory(icon))
-            .height(Length::Fixed(25_f32))
-            .width(Length::Fixed(25_f32))
+            .height(Length::Fixed(size))
+            .width(Length::Fixed(size))
             .style(style),
     )
-    .padding(4)
+    .padding(if size < 20_f32 { 2 } else { 4 })
     .style(styles::button::icon)
     .on_press(message)
     .into()

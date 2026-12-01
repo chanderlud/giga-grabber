@@ -15,3 +15,14 @@ A reconstructed unfinished transfer that begins paused and obtains resumable pro
 
 ### Bulk Transfer Control
 The Home-screen action that pauses or resumes every visible transfer, derived from their current pause states rather than separately cached UI state.
+
+## Downloads Page Customization
+
+### Downloads Layout
+The persisted set of visibility, density, and graph preferences for the Home screen; every preference defaults to the original Giga Grabber layout, and graphs stay off until the user enables them.
+
+### Layout Preset
+A named Downloads Layout (Classic, Minimal, or Dashboard) applied from Settings; presets change which parts are visible but keep the user's graph style, window, height, placement, and colors.
+
+### Transfer Metrics
+The rolling one-second history of throughput, request rate, and running transfers behind the live graphs, measured against each transfer's progress when it became visible so restored progress is not counted as new throughput.

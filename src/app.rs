@@ -21,6 +21,7 @@ use tokio::sync::mpsc::Sender as TokioSender;
 
 mod components;
 mod helpers;
+mod metrics;
 mod screens;
 mod styles;
 
@@ -139,7 +140,12 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Refresh => Task::none(),
+            Message::Refresh => {
+                if self.home.has_active_downloads() {
+                    self.home.sample_metrics(std::time::Instant::now());
+                }
+                Task::none()
+            }
             Message::Home(msg) => match self.home.update(msg) {
                 HomeAction::None => Task::none(),
                 HomeAction::StopWorkers => {
@@ -491,10 +497,7 @@ impl App {
         let content = match self.route {
             Route::Home => container(
                 self.home
-                    .view(components::download_item::DisplayPreferences {
-                        show_progress_bars: self.settings.config.show_progress_bars,
-                        show_download_sizes: self.settings.config.show_download_sizes,
-                    })
+                    .view(self.settings.config.layout)
                     .map(Message::Home),
             ),
             Route::Import => container(self.import.view().map(Message::Import)),
@@ -583,6 +586,7 @@ impl App {
         if drained {
             self.download_records.clear();
             self.remove_persisted_session();
+            self.home.reset_metrics();
             if let Some(session) = &mut self.session {
                 session.finish_background();
             }

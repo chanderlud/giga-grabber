@@ -1,5 +1,7 @@
 use crate::ProxyMode;
 #[cfg(feature = "gui")]
+pub(crate) use display::*;
+#[cfg(feature = "gui")]
 use iced::Theme;
 #[cfg(feature = "gui")]
 use iced::theme::Palette;
@@ -18,6 +20,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
+
+#[cfg(feature = "gui")]
+mod display;
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -68,11 +73,8 @@ pub(crate) struct Config {
     #[serde(default)]
     pub(crate) persist_download_sessions: bool,
     #[cfg(feature = "gui")]
-    #[serde(default = "default_display_preference")]
-    pub(crate) show_progress_bars: bool,
-    #[cfg(feature = "gui")]
-    #[serde(default = "default_display_preference")]
-    pub(crate) show_download_sizes: bool,
+    #[serde(flatten)]
+    pub(crate) layout: DownloadsLayout,
     pub(crate) max_workers: usize,
     pub(crate) concurrency_budget: usize,
     pub(crate) max_retries: u32,
@@ -94,9 +96,7 @@ impl Default for Config {
             #[cfg(feature = "gui")]
             persist_download_sessions: false,
             #[cfg(feature = "gui")]
-            show_progress_bars: default_display_preference(),
-            #[cfg(feature = "gui")]
-            show_download_sizes: default_display_preference(),
+            layout: DownloadsLayout::default(),
             max_workers: 10,
             concurrency_budget: 10,
             max_retries: 3,
@@ -205,11 +205,6 @@ impl Config {
 
 #[cfg(feature = "gui")]
 fn default_check_for_updates() -> bool {
-    true
-}
-
-#[cfg(feature = "gui")]
-fn default_display_preference() -> bool {
     true
 }
 
@@ -356,40 +351,109 @@ fn save_default() -> Config {
 
 #[cfg(all(test, feature = "gui"))]
 mod tests {
-    use super::Config;
+    use super::{Config, DownloadsLayout, GraphPlacement, GraphStyle, GraphWindow};
 
     #[test]
     fn display_preferences_default_to_visible() {
         let config = Config::default();
 
-        assert!(config.show_progress_bars);
-        assert!(config.show_download_sizes);
+        assert_eq!(config.layout, DownloadsLayout::default());
+        assert!(config.layout.show_progress_bars);
+        assert!(config.layout.show_download_sizes);
+        assert!(config.layout.show_error_log);
+        assert!(!config.layout.graphs.enabled);
     }
 
     #[test]
     fn legacy_config_missing_display_preferences_defaults_to_visible() {
         let mut legacy_config = serde_json::to_value(Config::default()).unwrap();
         let fields = legacy_config.as_object_mut().unwrap();
-        fields.remove("show_progress_bars");
-        fields.remove("show_download_sizes");
+        for key in [
+            "show_progress_bars",
+            "show_download_sizes",
+            "show_download_speeds",
+            "show_download_controls",
+            "show_bulk_controls",
+            "show_data_used",
+            "show_error_log",
+            "compact_downloads",
+            "graphs",
+        ] {
+            assert!(fields.remove(key).is_some(), "{key} is not a top-level key");
+        }
 
         let config: Config = serde_json::from_value(legacy_config).unwrap();
 
-        assert!(config.show_progress_bars);
-        assert!(config.show_download_sizes);
+        assert_eq!(config.layout, DownloadsLayout::default());
+    }
+
+    #[test]
+    fn v1_3_config_with_hidden_sizes_keeps_its_choice_and_gains_new_defaults() {
+        // config.json as written by Giga Grabber 1.3.7, before the layout and graph options.
+        let config: Config = serde_json::from_str(
+            r#"{
+                "theme": "Dracula",
+                "check_for_updates": false,
+                "persist_download_sessions": true,
+                "show_progress_bars": true,
+                "show_download_sizes": false,
+                "max_workers": 4,
+                "concurrency_budget": 25,
+                "max_retries": 5,
+                "timeout": { "secs": 20, "nanos": 0 },
+                "max_retry_delay": { "secs": 30, "nanos": 0 },
+                "min_retry_delay": { "secs": 10, "nanos": 0 },
+                "proxy_mode": "None",
+                "proxies": []
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(config.theme, "Dracula");
+        assert_eq!(config.max_workers, 4);
+        assert!(config.layout.show_progress_bars);
+        assert!(!config.layout.show_download_sizes);
+        assert!(config.layout.show_download_speeds);
+        assert!(config.layout.show_error_log);
+        assert!(!config.layout.graphs.enabled);
+    }
+
+    #[test]
+    fn partial_graph_settings_fill_in_missing_fields() {
+        let mut value = serde_json::to_value(Config::default()).unwrap();
+        value["graphs"] = serde_json::json!({ "enabled": true, "style": "Bars" });
+
+        let config: Config = serde_json::from_value(value).unwrap();
+
+        assert!(config.layout.graphs.enabled);
+        assert_eq!(config.layout.graphs.style, GraphStyle::Bars);
+        assert_eq!(config.layout.graphs.window, GraphWindow::OneMinute);
+        assert!(config.layout.graphs.show_throughput);
     }
 
     #[test]
     fn disabled_display_preferences_round_trip() {
-        let config = Config {
-            show_progress_bars: false,
-            show_download_sizes: false,
-            ..Config::default()
-        };
+        let mut config = Config::default();
+        config.layout.show_progress_bars = false;
+        config.layout.show_download_sizes = false;
+        config.layout.show_error_log = false;
+        config.layout.compact_downloads = true;
+        config.layout.graphs.enabled = true;
+        config.layout.graphs.style = GraphStyle::Line;
+        config.layout.graphs.window = GraphWindow::FiveMinutes;
+        config.layout.graphs.placement = GraphPlacement::AboveDownloads;
+        let expected = config.layout;
 
         let config: Config = serde_json::from_value(serde_json::to_value(config).unwrap()).unwrap();
 
-        assert!(!config.show_progress_bars);
-        assert!(!config.show_download_sizes);
+        assert_eq!(config.layout, expected);
+    }
+
+    #[test]
+    fn unknown_graph_style_is_rejected() {
+        let mut value = serde_json::to_value(Config::default()).unwrap();
+        value["graphs"] = serde_json::json!({ "style": "Pie" });
+
+        assert!(serde_json::from_value::<Config>(value).is_err());
     }
 }
