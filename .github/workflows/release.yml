@@ -23,7 +23,7 @@ jobs:
 
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04, windows-latest, macos-latest]
         rust: [stable]
 
     steps:
@@ -36,7 +36,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install Dependencies
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev
 
       - name: Compute VERSION (strip leading v)
@@ -87,25 +87,27 @@ jobs:
 
       # -------------------- Linux --------------------
       - name: Package Linux binary
-        if: startsWith(github.ref, 'refs/tags/') && matrix.os == 'ubuntu-latest'
+        id: package-linux
+        if: startsWith(github.ref, 'refs/tags/') && runner.os == 'Linux'
         shell: bash
+        env:
+          ASSET_NAME: giga-grabber-${{ steps.vars.outputs.version }}-${{ matrix.os }}-standalone-x86_64
         run: |
-          OUT="giga-grabber-${{ steps.vars.outputs.version }}-linux-standalone-x86_64"
-          echo "Output: ${OUT}"
-          mv target/release/giga_grabber "target/release/${OUT}"
+          mv target/release/giga_grabber "target/release/$ASSET_NAME"
+          echo "name=$ASSET_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Attest Linux binary
-        if: startsWith(github.ref, 'refs/tags/') && matrix.os == 'ubuntu-latest'
+        if: startsWith(github.ref, 'refs/tags/') && runner.os == 'Linux'
         uses: actions/attest@v4
         with:
-          subject-path: target/release/giga-grabber-${{ steps.vars.outputs.version }}-linux-standalone-x86_64
+          subject-path: target/release/${{ steps.package-linux.outputs.name }}
 
       - name: Upload Linux artifact
-        if: startsWith(github.ref, 'refs/tags/') && matrix.os == 'ubuntu-latest'
+        if: startsWith(github.ref, 'refs/tags/') && runner.os == 'Linux'
         uses: actions/upload-artifact@v6
         with:
-          name: giga-grabber-${{ steps.vars.outputs.version }}-linux-standalone-x86_64
-          path: target/release/giga-grabber-${{ steps.vars.outputs.version }}-linux-standalone-x86_64
+          name: ${{ steps.package-linux.outputs.name }}
+          path: target/release/${{ steps.package-linux.outputs.name }}
 
       # -------------------- macOS (aarch64) --------------------
       - name: Package macOS binary
