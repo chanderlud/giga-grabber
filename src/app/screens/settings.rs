@@ -1,15 +1,19 @@
 use crate::ProxyMode;
 use crate::app::MONOSPACE;
-use crate::app::helpers::{UrlStatus, pad_usize};
+use crate::app::components::metric_graph;
+use crate::app::helpers::UrlStatus;
 use crate::app::screens::X_ICON;
 use crate::app::styles;
-use crate::config::{Config, MAX_CONCURRENCY, MAX_MAX_WORKERS, MIN_CONCURRENCY, MIN_MAX_WORKERS};
+use crate::config::{
+    Config, GraphColors, GraphHeight, GraphPlacement, GraphStyle, GraphWindow, LayoutPreset,
+    LayoutToggle, MAX_CONCURRENCY, MAX_MAX_WORKERS, MIN_CONCURRENCY, MIN_MAX_WORKERS,
+};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, button, checkbox, container, pick_list, scrollable, slider, space, svg, text,
     text_input,
 };
-use iced::{Alignment, Element, Length, Theme};
+use iced::{Alignment, Color, Element, Length, Theme};
 use native_dialog::FileDialogBuilder;
 use num_traits::cast::ToPrimitive;
 use std::borrow::Cow;
@@ -18,7 +22,40 @@ use std::ops::RangeInclusive;
 use std::time::Duration;
 use url::Url;
 
-const SETTINGS_CONTENT_MAX_WIDTH: f32 = 350.0;
+/// Caps the settings pane so rows don't stretch across very wide windows.
+const SETTINGS_MAX_WIDTH: f32 = 640.0;
+const ROW_HEIGHT: f32 = 30.0;
+const SETTING_SPACING: f32 = 6.0;
+const CARD_SPACING: f32 = 8.0;
+const PICK_LIST_WIDTH: f32 = 140.0;
+
+/// The tabs of the settings screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Section {
+    #[default]
+    Network,
+    General,
+    DownloadsPage,
+    Graphs,
+}
+
+impl Section {
+    const ALL: [Self; 4] = [
+        Self::Network,
+        Self::General,
+        Self::DownloadsPage,
+        Self::Graphs,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Network => "Network",
+            Self::General => "General",
+            Self::DownloadsPage => "Downloads page",
+            Self::Graphs => "Graphs",
+        }
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Settings {
@@ -26,6 +63,7 @@ pub(crate) struct Settings {
     pub(crate) rebuild_available: bool,
     proxy_input: String,
     theme_options: Vec<String>,
+    section: Section,
 }
 
 #[derive(Debug, Clone)]
@@ -39,10 +77,16 @@ pub(crate) enum Message {
     AddProxies,
     RemoveProxy(usize),
     RebuildMega,
+    SectionSelected(Section),
     CheckForUpdatesChanged(bool),
     PersistDownloadSessionsChanged(bool),
-    ShowProgressBarsChanged(bool),
-    ShowDownloadSizesChanged(bool),
+    LayoutToggled(LayoutToggle, bool),
+    LayoutPresetSelected(LayoutPreset),
+    GraphStyleChanged(GraphStyle),
+    GraphWindowChanged(GraphWindow),
+    GraphHeightChanged(GraphHeight),
+    GraphPlacementChanged(GraphPlacement),
+    GraphColorsChanged(GraphColors),
     CheckForUpdates,
 }
 
@@ -64,6 +108,7 @@ impl Settings {
             config,
             proxy_input: String::new(),
             theme_options: themes,
+            section: Section::default(),
         };
 
         // Preserve single-proxy input state when reconstructing Settings from an existing config.
@@ -76,6 +121,14 @@ impl Settings {
 
     pub(crate) fn set_rebuild_available(&mut self, flag: bool) {
         self.rebuild_available = flag;
+    }
+
+    pub(crate) fn section(&self) -> Section {
+        self.section
+    }
+
+    pub(crate) fn select_section(&mut self, section: Section) {
+        self.section = section;
     }
 
     pub(crate) fn update(&mut self, message: Message) -> Action {
@@ -161,12 +214,32 @@ impl Settings {
                 self.config.persist_download_sessions = enabled;
                 Action::None
             }
-            Message::ShowProgressBarsChanged(enabled) => {
-                self.config.show_progress_bars = enabled;
+            Message::LayoutToggled(toggle, enabled) => {
+                self.config.layout.set(toggle, enabled);
                 Action::None
             }
-            Message::ShowDownloadSizesChanged(enabled) => {
-                self.config.show_download_sizes = enabled;
+            Message::LayoutPresetSelected(preset) => {
+                self.config.layout.apply_preset(preset);
+                Action::None
+            }
+            Message::GraphStyleChanged(style) => {
+                self.config.layout.graphs.style = style;
+                Action::None
+            }
+            Message::GraphWindowChanged(window) => {
+                self.config.layout.graphs.window = window;
+                Action::None
+            }
+            Message::GraphHeightChanged(height) => {
+                self.config.layout.graphs.height = height;
+                Action::None
+            }
+            Message::GraphPlacementChanged(placement) => {
+                self.config.layout.graphs.placement = placement;
+                Action::None
+            }
+            Message::GraphColorsChanged(colors) => {
+                self.config.layout.graphs.colors = colors;
                 Action::None
             }
             Message::ProxyModeChanged(proxy_mode) => {
@@ -233,187 +306,373 @@ impl Settings {
                 }
             }
             Message::CheckForUpdates => Action::CheckForUpdates,
+            Message::SectionSelected(section) => {
+                self.section = section;
+                Action::None
+            }
         }
     }
 
     pub(crate) fn view(&self) -> Element<'_, Message> {
-        let mut apply_button = button(" Apply ").style(styles::button::primary);
-
-        if self.rebuild_available {
-            apply_button = apply_button.on_press(Message::RebuildMega);
-        }
-
-        let network_settings = Column::new()
-            .spacing(8)
-            .push(text("Network").size(20))
-            .push(self.settings_slider(
-                0,
-                self.config.max_workers,
-                MIN_MAX_WORKERS as f64..=MAX_MAX_WORKERS as f64,
-                "Max Workers:",
-            ))
-            .push(self.settings_slider(
-                1,
-                self.config.concurrency_budget,
-                MIN_CONCURRENCY as f64..=MAX_CONCURRENCY as f64,
-                "Concurrency Budget:",
-            ))
-            .push(self.settings_slider(
-                2,
-                self.config.timeout.as_millis() as usize,
-                100_f64..=60000_f64,
-                "Timeout:",
-            ))
-            .push(self.settings_slider(
-                3,
-                self.config.max_retries as usize,
-                1_f64..=10_f64,
-                "Max retries:",
-            ))
-            .push(self.settings_slider(
-                4,
-                self.config.min_retry_delay.as_millis() as usize,
-                100_f64..=self.config.max_retry_delay.as_millis() as f64,
-                "Min Retry delay:",
-            ))
-            .push(self.settings_slider(
-                5,
-                self.config.max_retry_delay.as_millis() as usize,
-                self.config.min_retry_delay.as_millis() as f64..=60000_f64,
-                "Max Retry delay:",
-            ))
-            .push(self.settings_picklist(
-                "Proxy Mode",
-                &ProxyMode::ALL[..],
-                Some(self.config.proxy_mode),
-                Message::ProxyModeChanged,
-            ))
-            .push(self.proxy_selector());
-
-        let general_settings = Column::new()
-            .spacing(8)
-            .push(text("General").size(20))
-            .push(self.settings_checkbox(
-                "Restore downloads after closing",
-                self.config.persist_download_sessions,
-                Message::PersistDownloadSessionsChanged,
-            ))
-            .push(self.settings_checkbox(
-                "Automatically check for updates",
-                self.config.check_for_updates,
-                Message::CheckForUpdatesChanged,
-            ))
-            .push(
-                Row::new()
-                    .height(Length::Fixed(30_f32))
-                    .push(space::horizontal())
-                    .push(
-                        button("Check for updates")
-                            .width(Length::Fixed(170_f32))
-                            .style(styles::button::primary)
-                            .on_press(Message::CheckForUpdates),
-                    ),
-            );
-
-        let ui_customization = Column::new()
-            .spacing(8)
-            .push(text("UI Customization").size(20))
-            .push(
-                Row::new()
-                    .height(Length::Fixed(30_f32))
-                    .push(space::horizontal().width(Length::Fixed(8_f32)))
-                    .push(text("Theme").align_y(Vertical::Center).height(Length::Fill))
-                    .push(space::horizontal())
-                    .push(
-                        pick_list(
-                            self.theme_options.clone(),
-                            Some(self.config.theme.clone()),
-                            Message::ThemeChanged,
-                        )
-                        .width(Length::Fixed(170_f32))
-                        .style(styles::pick_list::default),
-                    ),
-            )
-            .push(self.settings_checkbox(
-                "Show download progress bars",
-                self.config.show_progress_bars,
-                Message::ShowProgressBarsChanged,
-            ))
-            .push(self.settings_checkbox(
-                "Show download sizes",
-                self.config.show_download_sizes,
-                Message::ShowDownloadSizesChanged,
-            ));
+        let body = match self.section {
+            Section::Network => self.network_section(),
+            Section::General => self.general_section(),
+            Section::DownloadsPage => self.downloads_page_section(),
+            Section::Graphs => self.graphs_section(),
+        };
 
         container(
             Column::new()
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .spacing(10)
-                .push(
-                    scrollable(
-                        Column::new().width(Length::Fill).spacing(16).push(
-                            container(
-                                Column::new()
-                                    .width(Length::Fill)
-                                    .push(network_settings)
-                                    .push(general_settings)
-                                    .push(ui_customization),
-                            )
-                            .width(Length::Fill)
-                            .max_width(SETTINGS_CONTENT_MAX_WIDTH),
-                        ),
-                    )
-                    .width(Length::Fill)
-                    .height(Length::Fill),
-                )
-                .push(
-                    Row::new()
-                        .push(space::horizontal().width(Length::Fixed(8_f32)))
-                        .push(
-                            button(" Save ")
-                                .style(styles::button::primary)
-                                .on_press(Message::SaveConfig),
-                        )
-                        .push(space::horizontal().width(Length::Fixed(10_f32)))
-                        .push(apply_button)
-                        .push(space::horizontal().width(Length::Fixed(10_f32)))
-                        .push(
-                            button(" Reset ")
-                                .style(styles::button::warning)
-                                .on_press(Message::ResetConfig),
-                        ),
-                ),
+                .push(self.section_tabs())
+                // Every section fits the default window; scrolling is only a
+                // fallback for small windows and long proxy lists.
+                .push(scrollable(body).width(Length::Fill).height(Length::Fill))
+                .push(self.action_bar()),
         )
+        .width(Length::Fill)
+        .max_width(SETTINGS_MAX_WIDTH)
         .into()
     }
 
+    fn section_tabs(&self) -> Element<'_, Message> {
+        let tabs = Section::ALL
+            .into_iter()
+            .fold(Row::new().spacing(4), |row, section| {
+                row.push(
+                    button(
+                        text(section.label())
+                            .size(15)
+                            .width(Length::Fill)
+                            .align_x(Horizontal::Center),
+                    )
+                    .width(Length::FillPortion(1))
+                    .padding([5, 6])
+                    .style(styles::button::segment(self.section == section))
+                    .on_press(Message::SectionSelected(section)),
+                )
+            });
+
+        container(tabs)
+            .padding(4)
+            .width(Length::Fill)
+            .style(styles::container::segmented_style())
+            .into()
+    }
+
+    fn action_bar(&self) -> Element<'_, Message> {
+        let mut apply_button = button(" Apply ").style(styles::button::primary);
+        if self.rebuild_available {
+            apply_button = apply_button.on_press(Message::RebuildMega);
+        }
+
+        let mut bar = Row::new()
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .push(
+                button(" Save ")
+                    .style(styles::button::primary)
+                    .on_press(Message::SaveConfig),
+            )
+            .push(apply_button)
+            .push(
+                button(" Reset ")
+                    .style(styles::button::warning)
+                    .on_press(Message::ResetConfig),
+            );
+
+        if self.rebuild_available {
+            bar = bar.push(space::horizontal()).push(
+                text("Apply to use the new network settings")
+                    .size(13)
+                    .style(muted_text),
+            );
+        }
+
+        bar.into()
+    }
+
+    fn network_section(&self) -> Element<'_, Message> {
+        let transfers = Column::new()
+            .spacing(SETTING_SPACING)
+            .push(self.settings_slider(
+                0,
+                self.config.max_workers,
+                MIN_MAX_WORKERS as f64..=MAX_MAX_WORKERS as f64,
+                "Max workers",
+                self.config.max_workers.to_string(),
+            ))
+            .push(self.settings_slider(
+                1,
+                self.config.concurrency_budget,
+                MIN_CONCURRENCY as f64..=MAX_CONCURRENCY as f64,
+                "Concurrency budget",
+                self.config.concurrency_budget.to_string(),
+            ))
+            .push(self.settings_slider(
+                3,
+                self.config.max_retries as usize,
+                1_f64..=10_f64,
+                "Max retries",
+                self.config.max_retries.to_string(),
+            ));
+
+        let timing = Column::new()
+            .spacing(SETTING_SPACING)
+            .push(self.settings_slider(
+                2,
+                self.config.timeout.as_millis() as usize,
+                100_f64..=60000_f64,
+                "Timeout",
+                format_duration(self.config.timeout),
+            ))
+            .push(self.settings_slider(
+                4,
+                self.config.min_retry_delay.as_millis() as usize,
+                100_f64..=self.config.max_retry_delay.as_millis() as f64,
+                "Min retry delay",
+                format_duration(self.config.min_retry_delay),
+            ))
+            .push(self.settings_slider(
+                5,
+                self.config.max_retry_delay.as_millis() as usize,
+                self.config.min_retry_delay.as_millis() as f64..=60000_f64,
+                "Max retry delay",
+                format_duration(self.config.max_retry_delay),
+            ));
+
+        let proxy = Column::new()
+            .spacing(SETTING_SPACING)
+            .push(self.settings_picklist(
+                "Mode",
+                &ProxyMode::ALL[..],
+                Some(self.config.proxy_mode),
+                Message::ProxyModeChanged,
+            ))
+            .push(self.proxy_selector());
+
+        Column::new()
+            .spacing(CARD_SPACING)
+            .push(
+                Row::new()
+                    .spacing(CARD_SPACING)
+                    .push(card("Transfers", transfers))
+                    .push(card("Timeouts and retries", timing)),
+            )
+            .push(card("Proxy", proxy))
+            .into()
+    }
+
+    fn general_section(&self) -> Element<'_, Message> {
+        let appearance = Column::new().spacing(SETTING_SPACING).push(
+            Row::new()
+                .height(Length::Fixed(ROW_HEIGHT))
+                .align_y(Alignment::Center)
+                .push(text("Theme"))
+                .push(space::horizontal())
+                .push(
+                    pick_list(
+                        self.theme_options.clone(),
+                        Some(self.config.theme.clone()),
+                        Message::ThemeChanged,
+                    )
+                    .width(Length::Fixed(170_f32))
+                    .style(styles::pick_list::default),
+                ),
+        );
+
+        let startup = Column::new()
+            .spacing(SETTING_SPACING)
+            .push(self.settings_checkbox(
+                "Restore downloads",
+                self.config.persist_download_sessions,
+                Message::PersistDownloadSessionsChanged,
+            ))
+            .push(self.settings_checkbox(
+                "Check for updates",
+                self.config.check_for_updates,
+                Message::CheckForUpdatesChanged,
+            ))
+            .push(
+                Row::new().push(space::horizontal()).push(
+                    button(text("Check now").align_x(Horizontal::Center))
+                        .width(Length::Fixed(120_f32))
+                        .style(styles::button::primary)
+                        .on_press(Message::CheckForUpdates),
+                ),
+            );
+
+        Row::new()
+            .spacing(CARD_SPACING)
+            .push(card("Appearance", appearance))
+            .push(card("On startup", startup))
+            .into()
+    }
+
+    fn downloads_page_section(&self) -> Element<'_, Message> {
+        let active_preset = self.config.layout.matching_preset();
+        let presets = LayoutPreset::ALL.into_iter().fold(
+            Row::new().spacing(6).width(Length::Fill),
+            |row, preset| {
+                let selected = active_preset == Some(preset);
+                row.push(
+                    button(
+                        Column::new()
+                            .spacing(1)
+                            .width(Length::Fill)
+                            .push(text(preset.to_string()).size(15))
+                            .push(
+                                text(preset.description())
+                                    .size(11)
+                                    .style(move |theme| preset_description_style(theme, selected)),
+                            ),
+                    )
+                    .width(Length::FillPortion(1))
+                    .padding([6, 10])
+                    .style(styles::button::chip(selected))
+                    .on_press(Message::LayoutPresetSelected(preset)),
+                )
+            },
+        );
+
+        let rows = self.layout_checkboxes(&[
+            ("Progress bars", LayoutToggle::ProgressBars),
+            ("Download sizes", LayoutToggle::DownloadSizes),
+            ("Transfer speeds", LayoutToggle::DownloadSpeeds),
+            ("Pause and cancel buttons", LayoutToggle::DownloadControls),
+            ("Compact rows", LayoutToggle::CompactDownloads),
+        ]);
+        let page = self.layout_checkboxes(&[
+            ("Pause All and Cancel All", LayoutToggle::BulkControls),
+            ("Data used counter", LayoutToggle::DataUsed),
+            ("Error log", LayoutToggle::ErrorLog),
+        ]);
+
+        Column::new()
+            .spacing(CARD_SPACING)
+            .push(card("Preset", presets))
+            .push(
+                Row::new()
+                    .spacing(CARD_SPACING)
+                    .push(card("Download rows", rows))
+                    .push(card("Page", page)),
+            )
+            .into()
+    }
+
+    fn graphs_section(&self) -> Element<'_, Message> {
+        let graphs = self.config.layout.graphs;
+
+        let shown = self.layout_checkboxes(&[
+            ("Show live graphs", LayoutToggle::Graphs),
+            ("Throughput", LayoutToggle::ThroughputGraph),
+            ("Requests per second", LayoutToggle::RequestsGraph),
+            ("Active downloads", LayoutToggle::ActiveDownloadsGraph),
+        ]);
+        let drawing = self.layout_checkboxes(&[
+            ("Grid lines", LayoutToggle::GraphGrid),
+            ("Smooth lines", LayoutToggle::SmoothGraphs),
+        ]);
+        let appearance = Column::new()
+            .spacing(SETTING_SPACING)
+            .push(self.settings_picklist(
+                "Style",
+                GraphStyle::ALL,
+                Some(graphs.style),
+                Message::GraphStyleChanged,
+            ))
+            .push(self.settings_picklist(
+                "Time window",
+                GraphWindow::ALL,
+                Some(graphs.window),
+                Message::GraphWindowChanged,
+            ))
+            .push(self.settings_picklist(
+                "Height",
+                GraphHeight::ALL,
+                Some(graphs.height),
+                Message::GraphHeightChanged,
+            ))
+            .push(self.settings_picklist(
+                "Placement",
+                GraphPlacement::ALL,
+                Some(graphs.placement),
+                Message::GraphPlacementChanged,
+            ))
+            .push(self.settings_picklist(
+                "Colors",
+                GraphColors::ALL,
+                Some(graphs.colors),
+                Message::GraphColorsChanged,
+            ));
+
+        let mut column = Column::new().spacing(CARD_SPACING).push(
+            Row::new()
+                .spacing(CARD_SPACING)
+                .push(
+                    Column::new()
+                        .spacing(CARD_SPACING)
+                        .width(Length::FillPortion(1))
+                        .push(card("Graphs", shown))
+                        .push(card("Drawing", drawing)),
+                )
+                .push(card("Appearance", appearance)),
+        );
+
+        if graphs.shows_any_metric() {
+            column = column.push(
+                Column::new()
+                    .spacing(4)
+                    .push(text("Preview").size(13).style(muted_text))
+                    .push(metric_graph::preview_graphs(graphs)),
+            );
+        }
+
+        column.into()
+    }
+
+    fn layout_checkboxes<'a>(&self, toggles: &[(&'a str, LayoutToggle)]) -> Column<'a, Message> {
+        toggles.iter().fold(
+            Column::new().spacing(SETTING_SPACING),
+            |column, (label, toggle)| column.push(self.layout_checkbox(label, *toggle)),
+        )
+    }
+
+    fn layout_checkbox<'a>(&self, label: &'a str, toggle: LayoutToggle) -> Element<'a, Message> {
+        self.settings_checkbox(
+            label,
+            self.config.layout.is_enabled(toggle),
+            move |enabled| Message::LayoutToggled(toggle, enabled),
+        )
+    }
+
+    /// A slider with its label and current value on the line above it, so
+    /// two slider cards fit side by side.
     fn settings_slider<'a>(
         &self,
         index: usize,
         value: usize,
         range: RangeInclusive<f64>,
         label: &'a str,
+        display: String,
     ) -> Element<'a, Message> {
-        Row::new()
-            .height(Length::Fixed(30_f32))
-            .push(space::horizontal().width(Length::Fixed(8_f32)))
-            .push(text(label).align_y(Vertical::Center).height(Length::Fill))
-            .push(space::horizontal())
+        Column::new()
+            .spacing(2)
             .push(
-                text(pad_usize(value).replace('0', "O"))
-                    .font(MONOSPACE)
-                    .align_y(Vertical::Center)
-                    .height(Length::Fill)
-                    .size(20),
+                Row::new()
+                    .align_y(Alignment::Center)
+                    .push(text(label))
+                    .push(space::horizontal())
+                    .push(text(display.replace('0', "O")).font(MONOSPACE).size(16)),
             )
-            .push(space::horizontal().width(Length::Fixed(10_f32)))
             .push(
                 slider(range, value as f64, move |value| {
                     Message::SettingsSlider((index, value))
                 })
-                .width(Length::Fixed(130_f32))
-                .height(30)
+                .width(Length::Fill)
+                .height(22)
                 .style(styles::slider::slider_style),
             )
             .into()
@@ -431,13 +690,14 @@ impl Settings {
         [T]: ToOwned<Owned = Vec<T>>,
     {
         Row::new()
-            .height(Length::Fixed(30_f32))
+            .height(Length::Fixed(ROW_HEIGHT))
+            .align_y(Alignment::Center)
+            .push(text(label))
             .push(space::horizontal().width(Length::Fixed(8_f32)))
-            .push(text(label).align_y(Vertical::Center).height(Length::Fill))
             .push(space::horizontal())
             .push(
                 pick_list(options, selected, message)
-                    .width(Length::Fixed(170_f32))
+                    .width(Length::Fixed(PICK_LIST_WIDTH))
                     .style(styles::pick_list::default),
             )
             .into()
@@ -447,13 +707,12 @@ impl Settings {
         &self,
         label: &'a str,
         is_checked: bool,
-        on_toggle: fn(bool) -> Message,
+        on_toggle: impl Fn(bool) -> Message + 'a,
     ) -> Element<'a, Message> {
         Row::new()
-            .height(Length::Fixed(30_f32))
+            .height(Length::Fixed(ROW_HEIGHT))
             .align_y(Alignment::Center)
-            .push(space::horizontal().width(Length::Fixed(8_f32)))
-            .push(text(label).align_y(Vertical::Center).height(Length::Fill))
+            .push(text(label))
             .push(space::horizontal())
             .push(checkbox(is_checked).on_toggle(on_toggle))
             .into()
@@ -502,7 +761,7 @@ impl Settings {
             column = column.push(
                 container(
                     Column::new()
-                        .push(scrollable(proxy_display).height(Length::Fixed(125_f32)))
+                        .push(scrollable(proxy_display).height(Length::Fixed(100_f32)))
                         .push(space::vertical())
                         .push(
                             container(
@@ -515,7 +774,7 @@ impl Settings {
                         ),
                 )
                 .style(container::bordered_box)
-                .height(Length::Fixed(170_f32))
+                .height(Length::Fixed(145_f32))
                 .padding(2),
             );
         } else if self.config.proxy_mode == ProxyMode::Single {
@@ -527,17 +786,93 @@ impl Settings {
             );
         }
 
-        Row::new()
-            .push(space::horizontal().width(Length::Fixed(8_f32)))
-            .push(column)
-            .into()
+        column.into()
+    }
+}
+
+/// A titled group of related settings.
+fn card<'a>(title: &'a str, body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    container(
+        Column::new()
+            .spacing(6)
+            .push(text(title).size(14).style(|theme: &Theme| text::Style {
+                color: Some(theme.extended_palette().primary.strong.color),
+            }))
+            .push(body),
+    )
+    .style(styles::container::download_list_style())
+    .padding([8, 12])
+    .width(Length::FillPortion(1))
+    .into()
+}
+
+fn muted_text(theme: &Theme) -> text::Style {
+    text::Style {
+        color: Some(
+            theme
+                .extended_palette()
+                .background
+                .base
+                .text
+                .scale_alpha(0.65),
+        ),
+    }
+}
+
+fn preset_description_style(theme: &Theme, selected: bool) -> text::Style {
+    let palette = theme.extended_palette();
+    let color: Color = if selected {
+        palette.primary.strong.text
+    } else {
+        palette.background.base.text
+    };
+    text::Style {
+        color: Some(color.scale_alpha(0.75)),
+    }
+}
+
+fn format_duration(duration: Duration) -> String {
+    let millis = duration.as_millis();
+    if millis < 1_000 {
+        format!("{millis} ms")
+    } else {
+        format!("{:.1} s", duration.as_secs_f32())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, Message, Settings};
-    use crate::config::Config;
+    use super::{Action, Message, Section, Settings, format_duration};
+    use crate::config::{
+        Config, GraphColors, GraphHeight, GraphPlacement, GraphStyle, GraphWindow, LayoutPreset,
+        LayoutToggle,
+    };
+    use std::time::Duration;
+
+    #[test]
+    fn switching_tabs_changes_no_settings() {
+        let mut settings = Settings::new(Config::default());
+        assert_eq!(settings.section(), Section::Network);
+
+        for section in Section::ALL {
+            assert!(matches!(
+                settings.update(Message::SectionSelected(section)),
+                Action::None
+            ));
+            assert_eq!(settings.section(), section);
+        }
+
+        assert!(!settings.rebuild_available);
+        assert_eq!(settings.config.layout, Config::default().layout);
+    }
+
+    #[test]
+    fn durations_are_shown_in_readable_units() {
+        assert_eq!(format_duration(Duration::from_millis(100)), "100 ms");
+        assert_eq!(format_duration(Duration::from_millis(999)), "999 ms");
+        assert_eq!(format_duration(Duration::from_secs(20)), "20.0 s");
+        assert_eq!(format_duration(Duration::from_millis(12_345)), "12.3 s");
+    }
 
     #[test]
     fn download_session_restore_is_disabled_by_default_and_toggleable() {
@@ -556,16 +891,63 @@ mod tests {
         let mut settings = Settings::new(Config::default());
 
         assert!(matches!(
-            settings.update(Message::ShowProgressBarsChanged(false)),
+            settings.update(Message::LayoutToggled(LayoutToggle::ProgressBars, false)),
             Action::None
         ));
         assert!(matches!(
-            settings.update(Message::ShowDownloadSizesChanged(false)),
+            settings.update(Message::LayoutToggled(LayoutToggle::DownloadSizes, false)),
             Action::None
         ));
-        assert!(!settings.config.show_progress_bars);
-        assert!(!settings.config.show_download_sizes);
+        assert!(!settings.config.layout.show_progress_bars);
+        assert!(!settings.config.layout.show_download_sizes);
         assert!(!settings.rebuild_available);
+    }
+
+    #[test]
+    fn graph_options_apply_live_without_rebuilding_the_client() {
+        let mut settings = Settings::new(Config::default());
+
+        for message in [
+            Message::LayoutToggled(LayoutToggle::Graphs, true),
+            Message::GraphStyleChanged(GraphStyle::Bars),
+            Message::GraphWindowChanged(GraphWindow::TwoMinutes),
+            Message::GraphHeightChanged(GraphHeight::Large),
+            Message::GraphPlacementChanged(GraphPlacement::AboveDownloads),
+            Message::GraphColorsChanged(GraphColors::Accent),
+        ] {
+            assert!(matches!(settings.update(message), Action::None));
+        }
+
+        let graphs = settings.config.layout.graphs;
+        assert!(graphs.enabled);
+        assert_eq!(graphs.style, GraphStyle::Bars);
+        assert_eq!(graphs.window, GraphWindow::TwoMinutes);
+        assert_eq!(graphs.height, GraphHeight::Large);
+        assert_eq!(graphs.placement, GraphPlacement::AboveDownloads);
+        assert_eq!(graphs.colors, GraphColors::Accent);
+        assert!(!settings.rebuild_available);
+    }
+
+    #[test]
+    fn presets_and_reset_restore_the_classic_layout() {
+        let mut settings = Settings::new(Config::default());
+
+        settings.update(Message::LayoutPresetSelected(LayoutPreset::Minimal));
+        assert_eq!(
+            settings.config.layout.matching_preset(),
+            Some(LayoutPreset::Minimal)
+        );
+        assert!(!settings.config.layout.show_error_log);
+
+        settings.update(Message::LayoutPresetSelected(LayoutPreset::Dashboard));
+        assert!(settings.config.layout.graphs.enabled);
+
+        settings.update(Message::ResetConfig);
+        assert_eq!(
+            settings.config.layout.matching_preset(),
+            Some(LayoutPreset::Classic)
+        );
+        assert!(!settings.config.layout.graphs.enabled);
     }
 
     #[test]

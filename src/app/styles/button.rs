@@ -78,3 +78,55 @@ pub(crate) fn icon(theme: &Theme, status: Status) -> Style {
 
     base
 }
+
+/// A toggle-style button that uses the primary style when selected and a
+/// quiet background otherwise.
+pub(crate) fn chip(selected: bool) -> impl Fn(&Theme, Status) -> Style {
+    move |theme: &Theme, status: Status| {
+        if selected {
+            return primary(theme, status);
+        }
+
+        let palette = theme.extended_palette();
+        let background = match status {
+            Status::Hovered | Status::Pressed => palette.background.strongest.color,
+            Status::Active | Status::Disabled => palette.background.strong.color,
+        };
+        Style {
+            background: Some(background.into()),
+            text_color: palette.background.base.text,
+            border: Border {
+                radius: border::radius(4.0),
+                width: 0.0,
+                color: Color::TRANSPARENT,
+            },
+            ..Default::default()
+        }
+    }
+}
+
+/// One tab of a segmented control: primary when selected, transparent otherwise.
+pub(crate) fn segment(selected: bool) -> impl Fn(&Theme, Status) -> Style {
+    move |theme: &Theme, status: Status| {
+        if selected {
+            return primary(theme, status);
+        }
+
+        let palette = theme.extended_palette();
+        Style {
+            background: match status {
+                Status::Hovered | Status::Pressed => {
+                    Some(palette.background.strongest.color.into())
+                }
+                Status::Active | Status::Disabled => None,
+            },
+            text_color: palette.background.base.text,
+            border: Border {
+                radius: border::radius(4.0),
+                width: 0.0,
+                color: Color::TRANSPARENT,
+            },
+            ..Default::default()
+        }
+    }
+}

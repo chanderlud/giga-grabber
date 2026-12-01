@@ -21,6 +21,7 @@ use tokio::sync::mpsc::Sender as TokioSender;
 
 mod components;
 mod helpers;
+mod metrics;
 mod screens;
 mod styles;
 
@@ -139,7 +140,12 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Refresh => Task::none(),
+            Message::Refresh => {
+                if self.home.has_active_downloads() {
+                    self.home.sample_metrics(std::time::Instant::now());
+                }
+                Task::none()
+            }
             Message::Home(msg) => match self.home.update(msg) {
                 HomeAction::None => Task::none(),
                 HomeAction::StopWorkers => {
@@ -428,7 +434,10 @@ impl App {
                         }
 
                         self.mega = mega;
+                        // Keep the user on the tab they applied from.
+                        let section = self.settings.section();
                         self.settings = Settings::new(config.clone());
+                        self.settings.select_section(section);
                         self.settings.set_rebuild_available(false);
                         Task::none()
                     }
@@ -491,10 +500,7 @@ impl App {
         let content = match self.route {
             Route::Home => container(
                 self.home
-                    .view(components::download_item::DisplayPreferences {
-                        show_progress_bars: self.settings.config.show_progress_bars,
-                        show_download_sizes: self.settings.config.show_download_sizes,
-                    })
+                    .view(self.settings.config.layout)
                     .map(Message::Home),
             ),
             Route::Import => container(self.import.view().map(Message::Import)),
@@ -583,6 +589,7 @@ impl App {
         if drained {
             self.download_records.clear();
             self.remove_persisted_session();
+            self.home.reset_metrics();
             if let Some(session) = &mut self.session {
                 session.finish_background();
             }
@@ -803,6 +810,7 @@ mod tests {
     async fn settings_apply_routes_an_active_download_retry_through_the_new_proxy()
     -> anyhow::Result<()> {
         use super::{App, Config, Import, Message, Route, Settings, SettingsMessage, mega_builder};
+        use crate::app::screens::settings::Section as SettingsSection;
         use crate::{ProxyMode, TransferSession};
         use anyhow::{Context, ensure};
         use std::time::Duration;
@@ -868,8 +876,16 @@ mod tests {
             let mut first = accept_connect(&original).await?;
             let proxy_url = format!("http://{}", applied.local_addr()?);
             let _ = app.update(Message::Settings(SettingsMessage::ProxyUrlChanged(proxy_url)));
+            let _ = app.update(Message::Settings(SettingsMessage::SectionSelected(
+                SettingsSection::General,
+            )));
             let _ = app.update(Message::Settings(SettingsMessage::RebuildMega));
             ensure!(app.error_modal.is_none(), "Apply failed: {:?}", app.error_modal);
+            ensure!(
+                app.settings.section() == SettingsSection::General,
+                "Apply moved settings to {:?}",
+                app.settings.section()
+            );
 
             // Refuse the tunnel only after Apply, so the existing worker retries the same file.
             first.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n").await?;

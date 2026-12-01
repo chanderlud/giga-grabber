@@ -1,7 +1,11 @@
 use super::{Home, Message};
+use crate::app::metrics::Metric;
 use crate::mega_client::Node;
 use crate::{Download, MegaFile};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const MB: u64 = 1_048_576;
 
 #[test]
 fn bulk_control_resumes_when_all_visible_downloads_are_paused() {
@@ -45,6 +49,50 @@ fn bulk_control_pauses_when_all_visible_downloads_are_running() {
         home.bulk_control_message(),
         Message::PauseDownloads
     ));
+}
+
+#[test]
+fn graph_history_ignores_restored_bytes_and_keeps_progress_from_finished_downloads() {
+    let file = MegaFile::new(
+        Node::test_file("tclTk38", "Python3.8_TclTk_1a5d0099c3.7z", 8 * MB),
+        PathBuf::from("PythonXP/Old"),
+    );
+    let download = Download::new(&file);
+    // Bytes already on disk from a previous session are not new throughput.
+    download.set_downloaded(2 * MB);
+    let mut home = Home::new();
+    home.add_active_download(download.clone());
+
+    download.set_downloaded(5 * MB);
+    home.remove_active_download("tclTk38");
+    home.sample_metrics(Instant::now() + Duration::from_secs(1));
+
+    let throughput = home.metrics.series(Metric::Throughput, 60);
+    assert_eq!(throughput.len(), 1);
+    assert!(
+        (throughput[0] - 3.0).abs() < 0.01,
+        "expected about 3 MB/s, got {throughput:?}"
+    );
+    assert_eq!(home.metrics.series(Metric::ActiveDownloads, 60), [0.0]);
+}
+
+#[test]
+fn cancel_all_clears_graph_history() {
+    let file = MegaFile::new(
+        Node::test_file("venv38", "Python3.8_venv.7z", 4 * MB),
+        PathBuf::from("PythonXP"),
+    );
+    let download = Download::new(&file);
+    let mut home = Home::new();
+    home.add_active_download(download.clone());
+    download.set_downloaded(MB);
+    home.sample_metrics(Instant::now() + Duration::from_secs(1));
+    assert_eq!(home.metrics.series(Metric::Throughput, 60).len(), 1);
+
+    home.update(Message::CancelDownloads);
+
+    assert!(home.metrics.series(Metric::Throughput, 60).is_empty());
+    assert!(download.stop.is_cancelled());
 }
 
 #[test]

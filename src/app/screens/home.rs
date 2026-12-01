@@ -1,16 +1,20 @@
 use crate::app::MONOSPACE;
-use crate::app::components::download_item;
+use crate::app::components::{download_item, metric_graph};
+use crate::app::metrics::TransferMetrics;
+use crate::config::{DownloadsLayout, GraphPlacement};
 use crate::{Download, app::styles};
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{Column, Row, button, container, scrollable, text};
+use iced::widget::{Column, Row, button, container, scrollable, space, text};
 use iced::{Border, Element, Length, Theme};
 use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
+use std::time::Instant;
 
 pub(crate) struct Home {
     active_downloads: HashMap<String, Download>,
     errors: Vec<String>,
     bandwidth_counter: usize,
+    metrics: TransferMetrics,
 }
 
 #[derive(Debug, Clone)]
@@ -34,10 +38,12 @@ impl Home {
             active_downloads: HashMap::new(),
             errors: Vec::new(),
             bandwidth_counter: 0,
+            metrics: TransferMetrics::default(),
         }
     }
 
     pub(crate) fn add_active_download(&mut self, download: Download) {
+        self.metrics.track(&download, Instant::now());
         self.active_downloads
             .insert(download.node.handle.clone(), download);
     }
@@ -45,6 +51,7 @@ impl Home {
     pub(crate) fn remove_active_download(&mut self, id: &str) -> Option<Download> {
         let download = self.active_downloads.remove(id)?;
         self.bandwidth_counter += download.downloaded.load(Relaxed);
+        self.metrics.finish(&download);
         Some(download)
     }
 
@@ -60,9 +67,14 @@ impl Home {
         !self.active_downloads.is_empty()
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn bandwidth_counter(&self) -> usize {
-        self.bandwidth_counter
+    /// Records one point of graph history. Called once per UI refresh tick.
+    pub(crate) fn sample_metrics(&mut self, now: Instant) {
+        self.metrics.sample(self.active_downloads.values(), now);
+    }
+
+    /// Clears graph history once a transfer session ends.
+    pub(crate) fn reset_metrics(&mut self) {
+        self.metrics.reset();
     }
 
     pub(crate) fn update(&mut self, message: Message) -> Action {
@@ -71,6 +83,7 @@ impl Home {
                 for (_, download) in self.active_downloads.drain() {
                     download.cancel();
                 }
+                self.metrics.reset();
                 Action::StopWorkers
             }
             Message::CancelDownload(id) => {
@@ -114,20 +127,15 @@ impl Home {
         }
     }
 
-    pub(crate) fn view(
-        &self,
-        display_preferences: download_item::DisplayPreferences,
-    ) -> Element<'_, Message> {
+    pub(crate) fn view(&self, layout: DownloadsLayout) -> Element<'_, Message> {
         let mut download_list = Column::new();
 
         for (index, (_id, download)) in self.active_downloads.iter().enumerate() {
             download_list = download_list.push(
-                download_item::download_item(download, index, display_preferences).map(|msg| {
-                    match msg {
-                        download_item::Message::Pause(id) => Message::PauseDownload(id),
-                        download_item::Message::Resume(id) => Message::ResumeDownload(id),
-                        download_item::Message::Cancel(id) => Message::CancelDownload(id),
-                    }
+                download_item::download_item(download, index, &layout).map(|msg| match msg {
+                    download_item::Message::Pause(id) => Message::PauseDownload(id),
+                    download_item::Message::Resume(id) => Message::ResumeDownload(id),
+                    download_item::Message::Cancel(id) => Message::CancelDownload(id),
                 }),
             );
         }
@@ -144,49 +152,112 @@ impl Home {
 
         let mut download_group = Column::new().push(scrollable(download_list).height(Length::Fill));
 
-        if !self.active_downloads.is_empty() {
-            let bandwidth_gb = self.bandwidth_counter as f64 / 1024f64.powi(3);
-            download_group = download_group.push(
-                Row::new()
-                    .spacing(10)
-                    .padding(8)
-                    .height(Length::Fixed(45_f32))
-                    .push(
-                        if matches!(self.bulk_control_message(), Message::ResumeDownloads) {
-                            button(" Resume All ")
-                                .on_press(Message::ResumeDownloads)
-                                .style(styles::button::primary)
-                        } else {
-                            button(" Pause All ")
-                                .on_press(Message::PauseDownloads)
-                                .style(styles::button::primary)
-                        },
-                    )
-                    .push(
-                        button(" Cancel All ")
-                            .on_press(Message::CancelDownloads)
-                            .style(styles::button::warning),
-                    )
-                    .push(
-                        container(
-                            text(format!(" {bandwidth_gb:.2} GB used ").replace('0', "O"))
-                                .font(MONOSPACE)
-                                .align_y(Vertical::Center)
-                                .height(Length::Fill),
-                        )
-                        .style(|theme: &Theme| {
-                            let palette = theme.extended_palette();
-                            container::Style {
-                                background: Some(palette.background.strong.color.into()),
-                                border: Border::default().rounded(4.0),
-                                ..Default::default()
-                            }
-                        })
-                        .height(Length::Fill),
-                    ),
-            )
+        if let Some(footer) = self.footer(&layout) {
+            download_group = download_group.push(footer);
         }
 
+        let mut panels = Column::new()
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .spacing(5);
+
+        let graphs = (layout.graphs.enabled
+            && layout.graphs.shows_any_metric()
+            && self.has_active_downloads())
+        .then(|| metric_graph::live_graphs(&self.metrics, layout.graphs));
+        let (graphs_above, graphs_below) = match layout.graphs.placement {
+            GraphPlacement::AboveDownloads => (graphs, None),
+            GraphPlacement::BelowDownloads => (None, graphs),
+        };
+
+        if let Some(graphs) = graphs_above {
+            panels = panels.push(graphs);
+        }
+
+        panels = panels.push(
+            container(download_group)
+                .style(styles::container::download_list_style())
+                .padding(2)
+                .width(Length::Fill)
+                .height(Length::FillPortion(2)),
+        );
+
+        if let Some(graphs) = graphs_below {
+            panels = panels.push(graphs);
+        }
+
+        if layout.show_error_log {
+            panels = panels.push(
+                container(self.error_panel())
+                    .style(styles::container::download_list_style())
+                    .padding(8)
+                    .width(Length::Fill)
+                    .height(Length::FillPortion(1)),
+            );
+        }
+
+        container(panels).into()
+    }
+
+    /// The bar under the download list. Returns None when every part of it is
+    /// hidden or there is nothing to control.
+    fn footer(&self, layout: &DownloadsLayout) -> Option<Element<'_, Message>> {
+        if self.active_downloads.is_empty() {
+            return None;
+        }
+
+        // Errors stay discoverable when the error log panel is hidden.
+        let hidden_errors =
+            (!layout.show_error_log && !self.errors.is_empty()).then_some(self.errors.len());
+        if !layout.show_bulk_controls && !layout.show_data_used && hidden_errors.is_none() {
+            return None;
+        }
+
+        let mut footer = Row::new()
+            .spacing(10)
+            .padding(8)
+            .height(Length::Fixed(45_f32));
+
+        if layout.show_bulk_controls {
+            footer = footer
+                .push(
+                    if matches!(self.bulk_control_message(), Message::ResumeDownloads) {
+                        button(" Resume All ")
+                            .on_press(Message::ResumeDownloads)
+                            .style(styles::button::primary)
+                    } else {
+                        button(" Pause All ")
+                            .on_press(Message::PauseDownloads)
+                            .style(styles::button::primary)
+                    },
+                )
+                .push(
+                    button(" Cancel All ")
+                        .on_press(Message::CancelDownloads)
+                        .style(styles::button::warning),
+                );
+        }
+
+        if layout.show_data_used {
+            let bandwidth_gb = self.bandwidth_counter as f64 / 1024f64.powi(3);
+            footer = footer.push(footer_badge(
+                text(format!(" {bandwidth_gb:.2} GB used ").replace('0', "O")).font(MONOSPACE),
+            ));
+        }
+
+        if let Some(count) = hidden_errors {
+            let label = if count == 1 { "error" } else { "errors" };
+            footer = footer.push(space::horizontal()).push(footer_badge(
+                text(format!(" {count} {label} ").replace('0', "O"))
+                    .font(MONOSPACE)
+                    .style(text::danger),
+            ));
+        }
+
+        Some(footer.into())
+    }
+
+    fn error_panel(&self) -> Element<'_, Message> {
         let mut error_log = Column::new().push(scrollable(self.error_log()));
 
         if self.errors.is_empty() {
@@ -199,27 +270,7 @@ impl Home {
             )
         }
 
-        container(
-            Column::new()
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .spacing(5)
-                .push(
-                    container(download_group)
-                        .style(styles::container::download_list_style())
-                        .padding(2)
-                        .width(Length::Fill)
-                        .height(Length::FillPortion(2)),
-                )
-                .push(
-                    container(error_log)
-                        .style(styles::container::download_list_style())
-                        .padding(8)
-                        .width(Length::Fill)
-                        .height(Length::FillPortion(1)),
-                ),
-        )
-        .into()
+        error_log.into()
     }
 
     fn error_log(&self) -> Element<'_, Message> {
@@ -231,6 +282,20 @@ impl Home {
 
         column.into()
     }
+}
+
+fn footer_badge<'a>(content: text::Text<'a>) -> Element<'a, Message> {
+    container(content.align_y(Vertical::Center).height(Length::Fill))
+        .style(|theme: &Theme| {
+            let palette = theme.extended_palette();
+            container::Style {
+                background: Some(palette.background.strong.color.into()),
+                border: Border::default().rounded(4.0),
+                ..Default::default()
+            }
+        })
+        .height(Length::Fill)
+        .into()
 }
 
 #[cfg(test)]
