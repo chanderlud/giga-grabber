@@ -15,8 +15,14 @@ use iced::{
 const LABEL_BAND: f32 = 12.0;
 const LABEL_SIZE: f32 = 10.0;
 const TOOLTIP_SIZE: f32 = 11.0;
-/// Radius of the halo around the newest point; the plot keeps this much room on the right.
+/// Radius of the halo around the newest point.
 const NEWEST_HALO: f32 = 5.0;
+/// Radius of the hover marker's ring; its 2 px stroke reaches HOVER_RING + 1.
+const HOVER_RING: f32 = 4.0;
+/// Room kept between the plot and the canvas's right and bottom edges so the
+/// newest-point halo and the hover marker are never clipped, even at a value
+/// of zero or on the newest bar.
+const MARKER_MARGIN: f32 = NEWEST_HALO + 1.0;
 /// Inconsolata advances half an em per glyph.
 const MONO_ADVANCE: f32 = 0.5;
 
@@ -250,18 +256,14 @@ impl Plot {
         if sparkline.metric.is_integral() {
             scale = scale.ceil();
         }
-        let bars = sparkline.settings.style == GraphStyle::Bars;
-        // Bars end flush with the edge; lines leave room for the newest-point halo.
-        let right_inset = if bars { 1.0 } else { NEWEST_HALO + 1.0 };
-
         Self {
             left: 1.0,
-            right: (size.width - right_inset).max(2.0),
+            right: (size.width - MARKER_MARGIN).max(2.0),
             top: LABEL_BAND,
-            bottom: (size.height - 1.5).max(LABEL_BAND + 1.0),
+            bottom: (size.height - MARKER_MARGIN).max(LABEL_BAND + 1.0),
             scale,
             capacity: sparkline.settings.window.seconds().max(2),
-            bars,
+            bars: sparkline.settings.style == GraphStyle::Bars,
         }
     }
 
@@ -512,9 +514,12 @@ impl Sparkline {
                     .with_width(1.0)
             },
         );
-        frame.fill(&Path::circle(point, 4.0), palette.background.base.color);
+        frame.fill(
+            &Path::circle(point, HOVER_RING),
+            palette.background.base.color,
+        );
         frame.stroke(
-            &Path::circle(point, 4.0),
+            &Path::circle(point, HOVER_RING),
             Stroke::default().with_color(color).with_width(2.0),
         );
 
@@ -611,7 +616,7 @@ fn trace(builder: &mut path::Builder, points: &[Point], smooth: bool, plot: &Plo
 
 #[cfg(test)]
 mod tests {
-    use super::{Metric, Plot, Sparkline, nice_ceiling};
+    use super::{HOVER_RING, Metric, NEWEST_HALO, Plot, Sparkline, nice_ceiling};
     use crate::config::{GraphSettings, GraphStyle, GraphWindow};
     use iced::Size;
 
@@ -652,6 +657,33 @@ mod tests {
         assert_eq!(plot.index_at(plot.x(0, 3), 3), Some(0));
         // Hovering the empty, older part of the window selects nothing.
         assert_eq!(plot.index_at(plot.left, 3), None);
+    }
+
+    #[test]
+    fn markers_on_a_zero_newest_value_stay_inside_the_canvas() {
+        // The case from the bug report: requests dropping to 0 at the newest sample.
+        let size = Size::new(280.0, 84.0);
+        let marker_reach = NEWEST_HALO.max(HOVER_RING + 1.0);
+
+        for style in [GraphStyle::Line, GraphStyle::Area, GraphStyle::Bars] {
+            for window in [GraphWindow::ThirtySeconds, GraphWindow::FiveMinutes] {
+                let mut graph = sparkline(Metric::Requests, vec![2.0, 1.0, 0.0], style);
+                graph.settings.window = window;
+                let plot = Plot::new(size, &graph);
+                let newest = (plot.x(2, 3), plot.y(0.0));
+
+                assert!(
+                    newest.1 + marker_reach <= size.height,
+                    "{style:?} {window:?}: marker reaches {} past the bottom",
+                    newest.1 + marker_reach - size.height
+                );
+                assert!(
+                    newest.0 + marker_reach <= size.width,
+                    "{style:?} {window:?}: marker reaches {} past the right edge",
+                    newest.0 + marker_reach - size.width
+                );
+            }
+        }
     }
 
     #[test]
