@@ -1,5 +1,6 @@
 use crate::Download;
 use crate::app::MONOSPACE;
+use crate::app::components::ellipsized_text::EllipsizedText;
 use crate::app::helpers::{icon_button, pad_f32};
 use crate::app::screens::{PAUSE_ICON, PLAY_ICON, X_ICON};
 use crate::app::styles;
@@ -71,16 +72,11 @@ pub(crate) fn download_item<'a>(
         .align_y(Alignment::Center)
         .push(space::horizontal().width(Length::Fixed(7_f32)))
         .push(
-            // Long names are clipped to their column instead of running under the progress bar.
-            container(
-                text(&download.node.name)
-                    .wrapping(Wrapping::None)
-                    .height(Length::Fill)
-                    .align_y(Vertical::Center),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .clip(true),
+            // Long names end in an ellipsis instead of running under the progress bar.
+            EllipsizedText::new(&download.node.name)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_y(Vertical::Center),
         );
 
     if layout.show_progress_bars {
