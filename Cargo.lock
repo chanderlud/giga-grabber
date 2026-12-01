@@ -1400,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "giga_grabber"
-version = "1.3.7"
+version = "1.4.1"
 dependencies = [
  "aes",
  "anyhow",
