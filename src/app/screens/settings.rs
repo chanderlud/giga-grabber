@@ -27,7 +27,11 @@ const SETTINGS_MAX_WIDTH: f32 = 640.0;
 const ROW_HEIGHT: f32 = 30.0;
 const SETTING_SPACING: f32 = 6.0;
 const CARD_SPACING: f32 = 8.0;
-const PICK_LIST_WIDTH: f32 = 140.0;
+/// Labels of pick list rows share one column so every pick list in a card
+/// starts and ends at the same place; "Time window" is the widest label.
+const PICK_LIST_LABEL_WIDTH: f32 = 96.0;
+/// Pick lists fill the rest of the row up to this width.
+const PICK_LIST_MAX_WIDTH: f32 = 170.0;
 
 /// The tabs of the settings screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -692,13 +696,19 @@ impl Settings {
         Row::new()
             .height(Length::Fixed(ROW_HEIGHT))
             .align_y(Alignment::Center)
-            .push(text(label))
-            .push(space::horizontal().width(Length::Fixed(8_f32)))
-            .push(space::horizontal())
+            .push(text(label).width(Length::Fixed(PICK_LIST_LABEL_WIDTH)))
             .push(
-                pick_list(options, selected, message)
-                    .width(Length::Fixed(PICK_LIST_WIDTH))
-                    .style(styles::pick_list::default),
+                container(
+                    container(
+                        pick_list(options, selected, message)
+                            .width(Length::Fill)
+                            .style(styles::pick_list::default),
+                    )
+                    .width(Length::Fill)
+                    .max_width(PICK_LIST_MAX_WIDTH),
+                )
+                .width(Length::Fill)
+                .align_x(Horizontal::Right),
             )
             .into()
     }

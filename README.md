@@ -59,10 +59,15 @@ Options:
 ## GUI
 
 ### Downloads in progress
-![screenshot of downloads list](https://chanchan.dev/cdn-cgi/image/width=828,fit=scale-down,format=auto/images/projects/giga-grabber/cover.png)
+![Downloads in progress with live throughput, request, and active download graphs](https://chanchan.dev/cdn-cgi/image/width=828,fit=scale-down,format=auto/images/projects/giga-grabber/downloads.png)
 
-### Themes
-![screenshot of telepathy settings user interface](https://chanchan.dev/cdn-cgi/image/width=828,fit=scale-down,format=auto/images/projects/giga-grabber/themes.gif)
+### Customization and themes
+Hide the parts of the downloads page you don't need, choose a layout preset, style the live graphs, and switch between themes.
+
+![Switching graph styles, layout presets, and themes](https://chanchan.dev/images/projects/giga-grabber/customization.gif)
+
+### Settings
+![Graph settings with a live preview](https://chanchan.dev/cdn-cgi/image/width=828,fit=scale-down,format=auto/images/projects/giga-grabber/settings.png)
 
 ## Verify Release Provenance
 Release binaries include GitHub Actions build provenance. After downloading a release asset, verify it with the GitHub CLI:
