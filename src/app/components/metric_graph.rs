@@ -113,21 +113,17 @@ pub(crate) fn live_graphs<'a, Message: 'a>(
 }
 
 /// The same graph cards filled with a steady synthetic signal so the settings
-/// page can show what the current graph options look like. The cards are
-/// stacked because the settings column is narrower than the downloads page.
+/// page can show what the current graph options look like.
 pub(crate) fn preview_graphs<'a, Message: 'a>(settings: GraphSettings) -> Element<'a, Message> {
     enabled_metrics(&settings)
         .into_iter()
-        .fold(
-            Column::new().spacing(5).width(Length::Fill),
-            |column, metric| {
-                column.push(graph_card(
-                    metric,
-                    preview_series(metric, settings.window.seconds()),
-                    settings,
-                ))
-            },
-        )
+        .fold(Row::new().spacing(5).width(Length::Fill), |row, metric| {
+            row.push(graph_card(
+                metric,
+                preview_series(metric, settings.window.seconds()),
+                settings,
+            ))
+        })
         .into()
 }
 

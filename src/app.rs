@@ -434,7 +434,10 @@ impl App {
                         }
 
                         self.mega = mega;
+                        // Keep the user on the tab they applied from.
+                        let section = self.settings.section();
                         self.settings = Settings::new(config.clone());
+                        self.settings.select_section(section);
                         self.settings.set_rebuild_available(false);
                         Task::none()
                     }
@@ -807,6 +810,7 @@ mod tests {
     async fn settings_apply_routes_an_active_download_retry_through_the_new_proxy()
     -> anyhow::Result<()> {
         use super::{App, Config, Import, Message, Route, Settings, SettingsMessage, mega_builder};
+        use crate::app::screens::settings::Section as SettingsSection;
         use crate::{ProxyMode, TransferSession};
         use anyhow::{Context, ensure};
         use std::time::Duration;
@@ -872,8 +876,16 @@ mod tests {
             let mut first = accept_connect(&original).await?;
             let proxy_url = format!("http://{}", applied.local_addr()?);
             let _ = app.update(Message::Settings(SettingsMessage::ProxyUrlChanged(proxy_url)));
+            let _ = app.update(Message::Settings(SettingsMessage::SectionSelected(
+                SettingsSection::General,
+            )));
             let _ = app.update(Message::Settings(SettingsMessage::RebuildMega));
             ensure!(app.error_modal.is_none(), "Apply failed: {:?}", app.error_modal);
+            ensure!(
+                app.settings.section() == SettingsSection::General,
+                "Apply moved settings to {:?}",
+                app.settings.section()
+            );
 
             // Refuse the tunnel only after Apply, so the existing worker retries the same file.
             first.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n").await?;

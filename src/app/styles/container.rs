@@ -28,6 +28,19 @@ pub(crate) fn download_style(index: usize) -> impl Fn(&Theme) -> Style {
     }
 }
 
+/// The track behind a segmented control such as the settings tabs.
+pub(crate) fn segmented_style() -> impl Fn(&Theme) -> Style {
+    move |theme: &Theme| Style {
+        background: Some(theme.extended_palette().background.strong.color.into()),
+        border: Border {
+            radius: border::radius(6.0),
+            width: 0.0,
+            color: Color::TRANSPARENT,
+        },
+        ..Default::default()
+    }
+}
+
 pub(crate) fn download_list_style() -> impl Fn(&Theme) -> Style {
     move |theme: &Theme| {
         let palette = theme.extended_palette();

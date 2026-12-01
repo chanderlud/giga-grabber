@@ -158,6 +158,14 @@ pub(crate) enum LayoutPreset {
 
 impl LayoutPreset {
     pub(crate) const ALL: [Self; 3] = [Self::Classic, Self::Minimal, Self::Dashboard];
+
+    pub(crate) fn description(self) -> &'static str {
+        match self {
+            Self::Classic => "The original layout",
+            Self::Minimal => "Name, progress, speed",
+            Self::Dashboard => "Everything plus graphs",
+        }
+    }
 }
 
 impl Display for LayoutPreset {
@@ -306,8 +314,8 @@ pub(crate) enum GraphPlacement {
 }
 
 choice_enum!(GraphPlacement {
-    AboveDownloads => "Above downloads",
-    BelowDownloads => "Below downloads",
+    AboveDownloads => "Above list",
+    BelowDownloads => "Below list",
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

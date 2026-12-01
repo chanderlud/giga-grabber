@@ -28,6 +28,8 @@ tags:
 
 # Fix Settings Page Layout and Control Alignment
 
+> **Update, 2026-12-01:** The downloads page and graph options roughly doubled the number of settings, and the single scrolling column became long. Settings is now split into tabs, so the single-column layout in the Solution section below no longer applies. The checkbox row shape and the scroll-ownership lesson still hold. See "Tabbed sections" at the end.
+
 ## Problem
 
 The Settings screen needed to add Network, General, and UI Customization sections without losing the compact control-column layout. Iterative fixes exposed a sizing conflict: the scrollbar needed the full content pane width, while the actual settings rows needed a stable maximum width.
@@ -120,3 +122,13 @@ The checkbox helper makes alignment explicit: the label stays at the left inset,
 
 - `../design-patterns/iced-update-check-settings-layout-2026-06-10.md` covers the earlier update-check flow. This learning supersedes its recommendation to keep the automatic checkbox and manual action in one row, while extending the remaining guidance with scroll ownership, max-width geometry, and control alignment.
 - `src/app/screens/settings.rs` is the source of truth for the current layout and message bindings.
+
+## Tabbed sections
+
+Settings now has a segmented tab bar (Network, General, Downloads page, Graphs) above the content and keeps Save, Apply, and Reset in a bottom bar outside the scrollable. Each tab groups its rows into titled cards and places cards side by side where they fit. All four tabs fit the default 700x550 window without scrolling. The scrollable remains as a fallback for smaller windows, Large graph previews, and long proxy lists.
+
+- The whole pane is capped with `SETTINGS_MAX_WIDTH` (640 px), so rows don't stretch across wide windows. The cards draw the boundary that ties each label to its control.
+- Sliders stack the label and value above a full-width slider. Two slider cards then fit side by side, and durations read as "20.0 s" instead of raw milliseconds.
+- Pick lists in two-column cards use a fixed 140 px width. Long option labels were shortened to fit, for example "Below list". Their serialized names did not change.
+- The selected tab is UI state, so switching tabs never marks settings as changed. `App` keeps the tab across the Settings rebuild that follows Apply.
+- When network settings are changed but not applied, the bottom bar shows a hint, because Apply may be on a different tab from the change.

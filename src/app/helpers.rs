@@ -216,14 +216,3 @@ pub(crate) fn icon_button<M: Clone + 'static>(
     .on_press(message)
     .into()
 }
-
-/// pads a usize with spaces
-pub(crate) fn pad_usize(num: usize) -> String {
-    let mut s = num.to_string();
-
-    while s.len() < 3 {
-        s.push(' ');
-    }
-
-    s
-}
