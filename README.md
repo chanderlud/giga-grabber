@@ -73,6 +73,12 @@ gh attestation verify --owner chanderlud <filename-or-url>
 ## Contributing
 All contributions are welcome.
 
+## Star History
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/star-history/star-history-dark.svg">
+  <img alt="Star history chart" src=".github/star-history/star-history-light.svg">
+</picture>
+
 ## Warnings
 - Using proxies or a VPN to bypass Mega's download limit is a violation of their [Terms of Service](https://mega.nz/terms).
 - Giga Grabber can use a massive amount of bandwidth. Carefully consider the options you use.
