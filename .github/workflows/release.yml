@@ -23,8 +23,22 @@ jobs:
 
     strategy:
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04, windows-latest, macos-latest]
         rust: [stable]
+        include:
+          - os: ubuntu-22.04
+            arch: x86_64
+          - os: ubuntu-24.04
+            arch: x86_64
+          - os: ubuntu-26.04
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+          - os: windows-latest
+            arch: x86_64
+          - os: windows-11-arm
+            arch: aarch64
+          - os: macos-latest
+            arch: aarch64
 
     steps:
       - uses: actions/checkout@v6
@@ -64,26 +78,27 @@ jobs:
 
       # -------------------- Windows --------------------
       - name: Package Windows binary
-        if: startsWith(github.ref, 'refs/tags/') && matrix.os == 'windows-latest'
+        if: startsWith(github.ref, 'refs/tags/') && runner.os == 'Windows'
         shell: pwsh
         run: |
           $version = "${{ steps.vars.outputs.version }}"
-          $out = "giga-grabber-$version-windows-standalone-x86_64.exe"
+          $arch = "${{ matrix.arch }}"
+          $out = "giga-grabber-$version-windows-standalone-$arch.exe"
           Write-Host "Output: $out"
           Move-Item "target/release/giga_grabber.exe" "target/release/$out"
 
       - name: Attest Windows binary
-        if: startsWith(github.ref, 'refs/tags/') && matrix.os == 'windows-latest'
+        if: startsWith(github.ref, 'refs/tags/') && runner.os == 'Windows'
         uses: actions/attest@v4
         with:
-          subject-path: target/release/giga-grabber-${{ steps.vars.outputs.version }}-windows-standalone-x86_64.exe
+          subject-path: target/release/giga-grabber-${{ steps.vars.outputs.version }}-windows-standalone-${{ matrix.arch }}.exe
 
       - name: Upload Windows artifact
-        if: startsWith(github.ref, 'refs/tags/') && matrix.os == 'windows-latest'
+        if: startsWith(github.ref, 'refs/tags/') && runner.os == 'Windows'
         uses: actions/upload-artifact@v6
         with:
-          name: giga-grabber-${{ steps.vars.outputs.version }}-windows-standalone-x86_64
-          path: target/release/giga-grabber-${{ steps.vars.outputs.version }}-windows-standalone-x86_64.exe
+          name: giga-grabber-${{ steps.vars.outputs.version }}-windows-standalone-${{ matrix.arch }}
+          path: target/release/giga-grabber-${{ steps.vars.outputs.version }}-windows-standalone-${{ matrix.arch }}.exe
 
       # -------------------- Linux --------------------
       - name: Package Linux binary
@@ -91,7 +106,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/') && runner.os == 'Linux'
         shell: bash
         env:
-          ASSET_NAME: giga-grabber-${{ steps.vars.outputs.version }}-${{ matrix.os }}-standalone-x86_64
+          ASSET_NAME: giga-grabber-${{ steps.vars.outputs.version }}-${{ matrix.os }}-standalone-${{ matrix.arch }}
         run: |
           mv target/release/giga_grabber "target/release/$ASSET_NAME"
           echo "name=$ASSET_NAME" >> "$GITHUB_OUTPUT"
