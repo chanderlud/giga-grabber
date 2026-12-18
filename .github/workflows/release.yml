@@ -23,6 +23,7 @@ jobs:
 
     strategy:
       matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-26.04, ubuntu-24.04-arm, windows-latest, windows-11-arm, macos-latest]
         rust: [stable]
         include:
           - os: ubuntu-22.04
