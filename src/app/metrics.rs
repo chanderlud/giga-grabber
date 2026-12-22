@@ -138,17 +138,12 @@ impl TransferMetrics {
             .map(|sample| sample.value(metric))
             .collect()
     }
-
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.history.len()
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{HISTORY_CAPACITY, Metric, TransferMetrics};
-    use crate::mega_client::Node;
+    use crate::mega_client::tests::file_node;
     use crate::{Download, MegaFile};
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -157,7 +152,7 @@ mod tests {
 
     fn download(handle: &str, name: &str, size: u64) -> Download {
         Download::new(&MegaFile::new(
-            Node::test_file(handle, name, size),
+            file_node(handle, name, size),
             PathBuf::from("Ubuntu ISOs/2026 — überarbeitet"),
         ))
     }
@@ -251,7 +246,7 @@ mod tests {
 
         file.set_downloaded(2 * MB);
         metrics.sample([&file], start);
-        assert_eq!(metrics.len(), 0);
+        assert_eq!(metrics.history.len(), 0);
 
         metrics.sample([&file], start + Duration::from_secs(1));
         assert_eq!(metrics.series(Metric::Throughput, 60), [2.0]);
@@ -269,7 +264,7 @@ mod tests {
             metrics.sample([&file], start + Duration::from_secs(second));
         }
 
-        assert_eq!(metrics.len(), HISTORY_CAPACITY);
+        assert_eq!(metrics.history.len(), HISTORY_CAPACITY);
         assert_eq!(metrics.series(Metric::Throughput, 30).len(), 30);
         assert_eq!(
             metrics.series(Metric::Throughput, 1_000).len(),
@@ -289,6 +284,6 @@ mod tests {
         metrics.reset();
         metrics.sample([&file], start + Duration::from_secs(2));
 
-        assert_eq!(metrics.len(), 0);
+        assert_eq!(metrics.history.len(), 0);
     }
 }

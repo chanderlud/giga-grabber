@@ -1,10 +1,10 @@
 //! Checks that every accepted download ends with exactly one outcome.
 
-use super::{SessionEvent, TransferSession};
 use crate::MegaFile;
 use crate::config::Config;
-use crate::mega_client::Node;
-use crate::worker::fake::{DriverAction, FakeDriver};
+use crate::mega_client::tests::file_node;
+use crate::session::{SessionEvent, TransferSession};
+use crate::worker::tests::fake_driver::{DriverAction, FakeDriver};
 use crate::worker::tests::{make_download, next_message, wait_for_driver_calls};
 use crate::worker::{Download, RunnerMessage, TransferOutcome};
 use std::collections::VecDeque;
@@ -118,7 +118,7 @@ async fn a_download_recovers_when_its_folder_becomes_available() {
 async fn cancelling_a_restored_paused_download_ends_the_session() {
     let temp = TempDir::new().expect("temp dir");
     let file = MegaFile::new(
-        Node::test_file("f7Kd02Qa", "interview.wav", 2_097_152),
+        file_node("f7Kd02Qa", "interview.wav", 2_097_152),
         temp.path().to_path_buf(),
     );
     let download = Download::restore(&file)

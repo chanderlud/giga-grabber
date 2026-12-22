@@ -1,7 +1,7 @@
 use super::{CliArgs, download_files, merge_config_with_args};
 use crate::ProxyMode;
 use crate::config::Config;
-use crate::worker::fake::{DriverAction, FakeDriver};
+use crate::worker::tests::fake_driver::{DriverAction, FakeDriver};
 use crate::worker::tests::make_download;
 use clap::Parser;
 use std::collections::VecDeque;

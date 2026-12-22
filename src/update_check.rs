@@ -6,9 +6,6 @@ use std::fmt::Display;
 
 const LATEST_RELEASE_API_URL: &str =
     "https://api.github.com/repos/chanderlud/giga-grabber/releases/latest";
-#[cfg(test)]
-const LATEST_RELEASE_PAGE_URL: &str = "https://github.com/chanderlud/giga-grabber/releases/latest";
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ReleaseInfo {
     pub(crate) version: String,
@@ -105,6 +102,9 @@ fn version_parts(version: &str) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LATEST_RELEASE_PAGE_URL: &str =
+        "https://github.com/chanderlud/giga-grabber/releases/latest";
 
     #[test]
     fn detects_newer_v_prefixed_tag() {

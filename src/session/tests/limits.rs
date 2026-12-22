@@ -1,5 +1,5 @@
-use super::{SessionEvent, TransferSession};
 use crate::config::Config;
+use crate::session::{SessionEvent, TransferSession};
 use crate::worker::tests::{make_download, next_message};
 use crate::worker::{Download, DownloadDriver, RunnerMessage};
 use std::path::Path;
