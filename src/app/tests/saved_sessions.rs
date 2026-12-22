@@ -329,3 +329,30 @@ async fn stopped_downloads_return_after_a_restart_and_can_all_be_retried() {
     }
     assert!(!app.session_file.exists(), "nothing is left to save");
 }
+
+#[test]
+fn closing_before_the_restore_begins_keeps_the_saved_session() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let mut app = App::from_config(
+        Config {
+            persist_download_sessions: true,
+            ..Config::default()
+        },
+        None,
+    );
+    app.session_file = temp.path().join("download-session.json");
+    let saved = DownloadSessionRecord {
+        source_url: "https://mega.nz/file/saved#key".to_string(),
+        node_handle: "saved".to_string(),
+        output_root: None,
+        destination_dir: PathBuf::from("Live"),
+        file_name: None,
+        expected_size: 8_192,
+        stopped: None,
+    };
+    session_persistence::store(&app.session_file, std::slice::from_ref(&saved)).expect("save");
+
+    // The window closes before the runner is ready, so nothing was restored.
+    assert!(app.runner_sender.is_none());
+    assert_eq!(app.records_to_save().expect("select records"), [saved]);
+}

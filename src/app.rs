@@ -48,8 +48,8 @@ pub(crate) struct App {
     persist_download_sessions: bool,
     session_file: PathBuf,
     restore_started: bool,
-    /// Saved downloads are still being loaded, or could not be loaded. The
-    /// session file holds the only copy of them.
+    /// Saved downloads are not loaded yet, or could not be loaded. The session
+    /// file holds the only copy of them.
     restore_pending: bool,
     close_pending: bool,
     route: Route,
@@ -68,8 +68,7 @@ pub(crate) struct RestoredDownloads {
 impl App {
     fn new() -> (Self, Task<Message>) {
         // load config from disk, falling back to a default config if needed
-        let (mut config, mut error_modal) = Config::new();
-        let persist_download_sessions = config.persist_download_sessions;
+        let (config, mut error_modal) = Config::new();
         if !config.persist_download_sessions
             && let Err(error) = session_persistence::remove_from(Path::new(SESSION_PATH))
         {
@@ -77,6 +76,19 @@ impl App {
                 format!("Failed to remove disabled download session: {error}")
             });
         }
+
+        let app = Self::from_config(config, error_modal);
+        let task = if app.settings.config.check_for_updates {
+            Self::check_for_updates(false)
+        } else {
+            Task::none()
+        };
+
+        (app, task)
+    }
+
+    fn from_config(mut config: Config, mut error_modal: Option<String>) -> Self {
+        let persist_download_sessions = config.persist_download_sessions;
         // build the mega client, falling back to default config if needed
         let mega = loop {
             if let Ok(client) = mega_builder(&config) {
@@ -88,8 +100,7 @@ impl App {
             }
         };
 
-        let check_for_updates = config.check_for_updates;
-        let app = Self {
+        Self {
             settings: Settings::new(config),
             import: Import::new(),
             choose_files: None,
@@ -102,20 +113,13 @@ impl App {
             persist_download_sessions,
             session_file: PathBuf::from(SESSION_PATH),
             restore_started: false,
-            restore_pending: false,
+            // The window can close before the restore even begins.
+            restore_pending: persist_download_sessions,
             close_pending: false,
             route: Route::Home,
             error_modal,
             update_release: None,
-        };
-
-        let task = if check_for_updates {
-            Self::check_for_updates(false)
-        } else {
-            Task::none()
-        };
-
-        (app, task)
+        }
     }
 
     fn title(&self) -> String {
@@ -159,7 +163,7 @@ impl App {
                 Task::none()
             }
             Message::Home(msg) => {
-                self.apply_to_quota_wait(&msg);
+                self.note_manual_control(&msg);
                 self.update_home(msg)
             }
             Message::Import(msg) => match self.import.update(msg, &self.mega) {
@@ -246,7 +250,6 @@ impl App {
                 self.runner_sender = Some(sender);
                 if self.persist_download_sessions && !self.restore_started {
                     self.restore_started = true;
-                    self.restore_pending = true;
                     Task::perform(
                         restore_downloads(self.mega.clone(), self.session_file.clone()),
                         Message::RestoreFinished,
@@ -363,6 +366,7 @@ impl App {
                 SettingsAction::ConfigSaved => {
                     self.persist_download_sessions = self.settings.config.persist_download_sessions;
                     if !self.persist_download_sessions {
+                        self.restore_pending = false;
                         self.remove_persisted_session();
                     }
                     Task::none()
@@ -538,21 +542,25 @@ impl App {
         }
     }
 
-    /// Downloads the user pauses or resumes by hand stop following the timer
-    /// of the bandwidth limit.
-    fn apply_to_quota_wait(&mut self, message: &HomeMessage) {
+    /// Tells the session what the user pauses or resumes by hand, which takes
+    /// precedence over the bandwidth limit.
+    fn note_manual_control(&mut self, message: &HomeMessage) {
         let Some(session) = &mut self.session else {
             return;
         };
         match message {
-            HomeMessage::ResumeDownloads => session.end_quota_wait(),
-            HomeMessage::PauseDownload(handle) | HomeMessage::ResumeDownload(handle) => {
-                session.release_from_quota_wait(handle);
-            }
+            HomeMessage::PauseDownload(handle) => session.note_user_pause(handle),
+            HomeMessage::ResumeDownload(handle) => session.note_user_resume(handle),
             HomeMessage::PauseDownloads => {
                 for handle in self.home.active_downloads().keys() {
-                    session.release_from_quota_wait(handle);
+                    session.note_user_pause(handle);
                 }
+            }
+            HomeMessage::ResumeDownloads => {
+                for handle in self.home.active_downloads().keys() {
+                    session.note_user_resume(handle);
+                }
+                session.end_quota_wait();
             }
             _ => {}
         }

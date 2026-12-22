@@ -109,6 +109,7 @@ The session now also decides when to continue, through `QuotaWait` in `src/sessi
 
 - The wait comes from the `X-MEGA-Time-Left` header of the 509 response, in seconds. API error -17 means the same limit and can carry the time in `tl`. One hour is used when MEGA gives no time, as in MEGA's SDK. The result is kept between one minute and one day.
 - Only downloads that the limit paused resume. Downloads the user pauses or resumes by hand leave the wait.
+- Reports reach the session after a delay. A report from a transfer that is no longer paused is old and ignored, and later reports never undo what the user chose. A download the user resumed waits again only after MEGA refuses that download.
 - Downloads added during the wait join it, since MEGA would refuse them as well.
 - Every running transfer reports the same limit. The session emits one event per wait and keeps the latest time.
 - The end of the wait is a wall-clock time, checked once a second, so a computer that was asleep continues when it wakes up.

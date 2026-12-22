@@ -34,6 +34,8 @@ struct QuotaWait {
     /// Wall-clock time, so a computer that was asleep resumes when it wakes up.
     resume_at: SystemTime,
     handles: HashSet<String>,
+    /// Downloads the user is trying again before the wait is over.
+    resumed_by_user: HashSet<String>,
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -48,6 +50,7 @@ pub(crate) struct TransferSession<D: DownloadDriver> {
     transfers: HashMap<String, Download>,
     active_handles: HashSet<String>,
     quota_wait: Option<QuotaWait>,
+    paused_by_user: HashSet<String>,
 }
 
 impl<D: DownloadDriver> TransferSession<D> {
@@ -64,6 +67,7 @@ impl<D: DownloadDriver> TransferSession<D> {
             transfers: HashMap::new(),
             active_handles: HashSet::new(),
             quota_wait: None,
+            paused_by_user: HashSet::new(),
         }
     }
 
@@ -200,7 +204,10 @@ impl<D: DownloadDriver> TransferSession<D> {
                 outcome,
             } if session_id == self.id => {
                 self.active_handles.remove(&handle);
-                self.release_from_quota_wait(&handle);
+                self.paused_by_user.remove(&handle);
+                if let Some(wait) = &mut self.quota_wait {
+                    wait.handles.remove(&handle);
+                }
                 if let Some(download) = self.transfers.remove(&handle) {
                     events.push(SessionEvent::TransferTerminal(Box::new(download), outcome));
                 }
@@ -217,11 +224,16 @@ impl<D: DownloadDriver> TransferSession<D> {
                 error,
                 retry_after,
             } if session_id == self.id => {
-                // Every running transfer reports the same limit.
-                if self.quota_wait.is_none() {
-                    events.push(SessionEvent::OutOfBandwidth(error));
+                // The worker pauses a transfer before it reports the limit. One
+                // that is no longer paused was resumed since, so the report is old.
+                let is_current = self.transfers.get(&handle).is_some_and(Download::is_paused);
+                if is_current {
+                    // Every running transfer reports the same limit.
+                    if self.quota_wait.is_none() {
+                        events.push(SessionEvent::OutOfBandwidth(error));
+                    }
+                    self.wait_for_quota(handle, retry_after);
                 }
-                self.wait_for_quota(handle, retry_after);
             }
             RunnerMessage::Finished if self.transfers.is_empty() => {
                 events.push(SessionEvent::Drained);
@@ -298,15 +310,18 @@ impl<D: DownloadDriver> TransferSession<D> {
         let wait = self.quota_wait.get_or_insert_with(|| QuotaWait {
             resume_at: resume_after(retry_after.unwrap_or(DEFAULT_QUOTA_WAIT)),
             handles: HashSet::new(),
+            resumed_by_user: HashSet::new(),
         });
         if let Some(retry_after) = retry_after {
             wait.resume_at = wait.resume_at.max(resume_after(retry_after));
         }
 
-        // The worker already paused the transfer that reported the limit.
-        wait.handles.insert(limited_handle);
+        wait.resumed_by_user.remove(&limited_handle);
+        if !self.paused_by_user.contains(&limited_handle) {
+            wait.handles.insert(limited_handle);
+        }
         for (handle, download) in &self.transfers {
-            if !download.is_paused() {
+            if !download.is_paused() && !wait.resumed_by_user.contains(handle) {
                 download.pause();
                 wait.handles.insert(handle.clone());
             }
@@ -317,7 +332,7 @@ impl<D: DownloadDriver> TransferSession<D> {
     /// many there are.
     pub(crate) fn quota_wait(&self) -> Option<(SystemTime, usize)> {
         let wait = self.quota_wait.as_ref()?;
-        Some((wait.resume_at, wait.handles.len()))
+        (!wait.handles.is_empty()).then_some((wait.resume_at, wait.handles.len()))
     }
 
     /// Resumes the downloads once the wait is over. Returns whether it was.
@@ -344,14 +359,25 @@ impl<D: DownloadDriver> TransferSession<D> {
         }
     }
 
-    /// Leaves one download out of the automatic resume, because it ended or the
-    /// user decided what happens to it.
-    pub(crate) fn release_from_quota_wait(&mut self, handle: &str) {
+    /// Remembers that the user paused a download, so only the user resumes it.
+    /// Reports from its worker can arrive later than this.
+    #[cfg(feature = "gui")]
+    pub(crate) fn note_user_pause(&mut self, handle: &str) {
+        self.paused_by_user.insert(handle.to_string());
         if let Some(wait) = &mut self.quota_wait {
             wait.handles.remove(handle);
-            if wait.handles.is_empty() {
-                self.quota_wait = None;
-            }
+            wait.resumed_by_user.remove(handle);
+        }
+    }
+
+    /// Remembers that the user resumed a download. It runs until MEGA refuses
+    /// it again, whatever other transfers report.
+    #[cfg(feature = "gui")]
+    pub(crate) fn note_user_resume(&mut self, handle: &str) {
+        self.paused_by_user.remove(handle);
+        if let Some(wait) = &mut self.quota_wait {
+            wait.handles.remove(handle);
+            wait.resumed_by_user.insert(handle.to_string());
         }
     }
 }

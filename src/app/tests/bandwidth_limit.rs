@@ -28,13 +28,19 @@ async fn limited_app(folder: &Path, config: Config) -> (App, Receiver<RunnerMess
         }])
         .expect("queue download");
     }
+    // The worker pauses a transfer before it reports the limit.
+    app.home.active_downloads()["first"].pause();
+    report_limit(&mut app, "first");
+    (app, receiver)
+}
+
+fn report_limit(app: &mut App, handle: &str) {
     let _ = app.update(Message::RunnerBatch(vec![RunnerMessage::OutOfBandwidth {
         session_id: session_id(app.session.as_ref().unwrap()),
-        handle: "first".to_string(),
+        handle: handle.to_string(),
         error: "MEGA is out of bandwidth".to_string(),
         retry_after: Some(Duration::from_secs(2 * 60 * 60)),
     }]));
-    (app, receiver)
 }
 
 fn is_paused(app: &App, handle: &str) -> bool {
@@ -91,5 +97,26 @@ async fn without_automatic_resume_the_user_starts_downloads_again() {
     let _ = app.update(Message::Home(HomeMessage::ResumeDownloads));
     assert!(!is_paused(&app, "first") && !is_paused(&app, "second"));
     assert_eq!(app.quota_notice(later), None);
+    app.session.take().unwrap().abort_background();
+}
+
+#[tokio::test]
+async fn reports_that_arrive_late_respect_what_the_user_chose() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let (mut app, _receiver) = limited_app(temp.path(), Config::default()).await;
+    let later = SystemTime::now() + Duration::from_secs(3 * 60 * 60);
+
+    // Both workers were refused, but the second report is still on its way.
+    let _ = app.update(Message::Home(HomeMessage::PauseDownload(
+        "second".to_string(),
+    )));
+    let _ = app.update(Message::Home(HomeMessage::ResumeDownload(
+        "first".to_string(),
+    )));
+    report_limit(&mut app, "second");
+
+    assert!(!is_paused(&app, "first"), "the user is trying this one");
+    app.resume_after_limit(later);
+    assert!(is_paused(&app, "second"), "the user paused this one");
     app.session.take().unwrap().abort_background();
 }

@@ -58,6 +58,15 @@ impl Fixture {
             .await;
     }
 
+    /// Acts like a worker that MEGA refused, which pauses its download first.
+    fn refuse(&mut self, download: &Download, retry_after: Option<Duration>) {
+        download.pause();
+        self.session
+            .add_downloads([download.clone()])
+            .expect("track download");
+        self.report_limit(download, retry_after);
+    }
+
     fn report_limit(&mut self, download: &Download, retry_after: Option<Duration>) {
         self.session
             .handle_runner_message(RunnerMessage::OutOfBandwidth {
@@ -117,7 +126,7 @@ async fn the_wait_follows_megas_answer_within_limits() {
     ] {
         let mut fixture = Fixture::new(vec![]);
         let download = fixture.download("disc.iso");
-        fixture.report_limit(&download, retry_after);
+        fixture.refuse(&download, retry_after);
         assert!(
             fixture.wait_ends_between(earliest, latest),
             "{retry_after:?} gave {:?}",
@@ -131,10 +140,10 @@ async fn several_reports_give_one_event_and_the_latest_time() {
     let mut fixture = Fixture::new(vec![]);
     let (first, second) = (fixture.download("a.iso"), fixture.download("b.iso"));
 
-    fixture.report_limit(&first, Some(10 * MINUTE));
-    fixture.report_limit(&second, Some(30 * MINUTE));
-    fixture.report_limit(&first, Some(5 * MINUTE));
-    fixture.report_limit(&first, None);
+    fixture.refuse(&first, Some(10 * MINUTE));
+    fixture.refuse(&second, Some(30 * MINUTE));
+    fixture.refuse(&first, Some(5 * MINUTE));
+    fixture.refuse(&first, None);
 
     assert!(fixture.wait_ends_between(29 * MINUTE, 30 * MINUTE));
     assert_eq!(fixture.session.quota_wait().unwrap().1, 2);
@@ -211,4 +220,58 @@ async fn cancelling_the_last_waiting_download_ends_the_wait() {
 
     assert!(fixture.session.quota_wait().is_none());
     fixture.session.finish().await;
+}
+
+#[cfg(feature = "gui")]
+#[tokio::test]
+async fn a_download_the_user_paused_never_resumes_by_itself() {
+    let later = SystemTime::now() + 48 * HOUR;
+    for paused_before_first_report in [true, false] {
+        let mut fixture = Fixture::new(vec![]);
+        let (kept, other) = (fixture.download("kept.iso"), fixture.download("other.iso"));
+        kept.pause();
+        other.pause();
+        fixture
+            .session
+            .add_downloads([kept.clone(), other.clone()])
+            .expect("track downloads");
+
+        if paused_before_first_report {
+            fixture.session.note_user_pause(&kept.node.handle);
+            fixture.report_limit(&other, Some(HOUR));
+        } else {
+            fixture.report_limit(&other, Some(HOUR));
+            fixture.session.note_user_pause(&kept.node.handle);
+        }
+        // The worker of the kept download was refused before the user paused it.
+        fixture.report_limit(&kept, Some(HOUR));
+
+        assert_eq!(fixture.session.quota_wait().unwrap().1, 1);
+        assert!(fixture.session.resume_after_quota(later));
+        assert!(kept.is_paused() && !other.is_paused());
+        fixture.session.abort_background();
+    }
+}
+
+#[cfg(feature = "gui")]
+#[tokio::test]
+async fn a_download_the_user_resumed_only_waits_after_its_own_refusal() {
+    let mut fixture = Fixture::new(vec![DriverAction::Hang]);
+    let (resumed, other) = (fixture.download("a.iso"), fixture.download("b.iso"));
+    fixture.refuse(&resumed, Some(HOUR));
+    fixture.refuse(&other, Some(HOUR));
+
+    fixture.session.note_user_resume(&resumed.node.handle);
+    resumed.resume();
+    fixture.report_limit(&resumed, Some(HOUR));
+    fixture.report_limit(&other, Some(HOUR));
+    assert!(
+        !resumed.is_paused(),
+        "both reports are older than the click"
+    );
+    assert_eq!(fixture.session.quota_wait().unwrap().1, 1);
+
+    fixture.refuse(&resumed, Some(HOUR));
+    assert_eq!(fixture.session.quota_wait().unwrap().1, 2);
+    fixture.session.abort_background();
 }

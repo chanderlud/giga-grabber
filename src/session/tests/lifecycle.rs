@@ -266,6 +266,8 @@ async fn test_session_out_of_bandwidth_pauses_tracked_downloads() {
         .add_downloads(vec![first.clone(), second.clone()])
         .expect("queue downloads");
 
+    // The worker pauses a transfer before it reports the limit.
+    first.pause();
     let events = session.handle_runner_message(RunnerMessage::OutOfBandwidth {
         session_id: session.id,
         handle: first.node.handle.clone(),
