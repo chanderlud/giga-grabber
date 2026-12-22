@@ -169,7 +169,12 @@ impl Home {
         }
     }
 
-    pub(crate) fn view(&self, layout: DownloadsLayout) -> Element<'_, Message> {
+    /// `notice` explains why downloads are waiting, when they are.
+    pub(crate) fn view(
+        &self,
+        layout: DownloadsLayout,
+        notice: Option<String>,
+    ) -> Element<'_, Message> {
         let mut download_list = Column::new();
 
         for (index, (_id, download)) in self.active_downloads.iter().enumerate() {
@@ -226,6 +231,15 @@ impl Home {
             GraphPlacement::AboveDownloads => (graphs, None),
             GraphPlacement::BelowDownloads => (None, graphs),
         };
+
+        if let Some(notice) = notice {
+            panels = panels.push(
+                container(text(notice).style(text::warning))
+                    .style(styles::container::download_list_style())
+                    .padding(8)
+                    .width(Length::Fill),
+            );
+        }
 
         if let Some(graphs) = graphs_above {
             panels = panels.push(graphs);

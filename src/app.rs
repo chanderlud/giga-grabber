@@ -11,6 +11,7 @@ use crate::update_check::{self, ReleaseInfo, UpdateCheckError, UpdateStatus};
 use crate::worker::mega_client::mega_builder;
 use crate::{
     Download, MegaFile, NodeKind, RunnerMessage, SessionEvent, TransferOutcome, TransferSession,
+    format_wait,
 };
 use iced::font::{Family, Weight};
 use iced::time::every;
@@ -19,7 +20,7 @@ use iced::{Element, Font, Length, Subscription, Task, Theme, window};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc::Sender as TokioSender;
 
 mod components;
@@ -154,36 +155,13 @@ impl App {
                 if self.home.has_active_downloads() {
                     self.home.sample_metrics(std::time::Instant::now());
                 }
+                self.resume_after_limit(SystemTime::now());
                 Task::none()
             }
-            Message::Home(msg) => match self.home.update(msg) {
-                HomeAction::None => Task::none(),
-                HomeAction::StopWorkers => {
-                    if let Some(session) = &mut self.session {
-                        session.abort_background();
-                    }
-                    self.session = None;
-                    self.keep_stopped_records();
-                    Task::none()
-                }
-                HomeAction::Retry(stopped) => {
-                    let retries = stopped
-                        .into_iter()
-                        .map(|queued| QueuedDownload {
-                            download: queued.download.retry(),
-                            source_url: queued.source_url,
-                        })
-                        .collect();
-                    if let Err(error) = self.queue_downloads(retries) {
-                        self.error_modal = Some(error);
-                    }
-                    Task::none()
-                }
-                HomeAction::Dismissed(handle) => {
-                    self.download_records.remove(&handle);
-                    Task::none()
-                }
-            },
+            Message::Home(msg) => {
+                self.apply_to_quota_wait(&msg);
+                self.update_home(msg)
+            }
             Message::Import(msg) => match self.import.update(msg, &self.mega) {
                 ImportAction::None => Task::none(),
                 ImportAction::Run(task) => task.map(Message::Import),
@@ -468,7 +446,10 @@ impl App {
         let content = match self.route {
             Route::Home => container(
                 self.home
-                    .view(self.settings.config.layout)
+                    .view(
+                        self.settings.config.layout,
+                        self.quota_notice(SystemTime::now()),
+                    )
                     .map(Message::Home),
             ),
             Route::Import => container(self.import.view().map(Message::Import)),
@@ -526,6 +507,82 @@ impl App {
         Subscription::batch(vec![runner_subscription, refresh, close_requests])
     }
 
+    fn update_home(&mut self, message: HomeMessage) -> Task<Message> {
+        match self.home.update(message) {
+            HomeAction::None => Task::none(),
+            HomeAction::StopWorkers => {
+                if let Some(session) = &mut self.session {
+                    session.abort_background();
+                }
+                self.session = None;
+                self.keep_stopped_records();
+                Task::none()
+            }
+            HomeAction::Retry(stopped) => {
+                let retries = stopped
+                    .into_iter()
+                    .map(|queued| QueuedDownload {
+                        download: queued.download.retry(),
+                        source_url: queued.source_url,
+                    })
+                    .collect();
+                if let Err(error) = self.queue_downloads(retries) {
+                    self.error_modal = Some(error);
+                }
+                Task::none()
+            }
+            HomeAction::Dismissed(handle) => {
+                self.download_records.remove(&handle);
+                Task::none()
+            }
+        }
+    }
+
+    /// Downloads the user pauses or resumes by hand stop following the timer
+    /// of the bandwidth limit.
+    fn apply_to_quota_wait(&mut self, message: &HomeMessage) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        match message {
+            HomeMessage::ResumeDownloads => session.end_quota_wait(),
+            HomeMessage::PauseDownload(handle) | HomeMessage::ResumeDownload(handle) => {
+                session.release_from_quota_wait(handle);
+            }
+            HomeMessage::PauseDownloads => {
+                for handle in self.home.active_downloads().keys() {
+                    session.release_from_quota_wait(handle);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn resume_after_limit(&mut self, now: SystemTime) {
+        if self.settings.config.resume_after_limit
+            && let Some(session) = &mut self.session
+        {
+            session.resume_after_quota(now);
+        }
+    }
+
+    /// Tells the user why downloads are waiting and what happens next.
+    fn quota_notice(&self, now: SystemTime) -> Option<String> {
+        let (resume_at, count) = self.session.as_ref()?.quota_wait()?;
+        let next = if self.settings.config.resume_after_limit {
+            let remaining = resume_at.duration_since(now).unwrap_or_default();
+            let downloads = if count == 1 {
+                "download resumes"
+            } else {
+                "downloads resume"
+            };
+            format!("{count} {downloads} in {}.", format_wait(remaining))
+        } else {
+            "Resume the downloads to try again.".to_string()
+        };
+        Some(format!("MEGA's bandwidth limit was reached. {next}"))
+    }
+
     fn handle_runner_message(&mut self, message: RunnerMessage) {
         let mut drained = false;
         let mut stopped = Vec::new();
@@ -553,8 +610,10 @@ impl App {
                     }
                     SessionEvent::OutOfBandwidth(error) => {
                         self.home.add_error(error.clone());
-                        self.home.update(HomeMessage::PauseDownloads);
-                        self.error_modal = Some(error);
+                        // With automatic resume the notice says all there is to know.
+                        if !self.settings.config.resume_after_limit {
+                            self.error_modal = Some(error);
+                        }
                     }
                     SessionEvent::Drained => {
                         drained = true;

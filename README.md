@@ -12,6 +12,7 @@ A fast and stable [Mega](https://mega.nz) downloader using Reqwest for HTTP and 
 - Simple CLI for downloading files & folders, one link at a time or from a list.
 - Links to a single file or folder inside a share download only that item.
 - Choose where files are saved, in the settings or with `--output`.
+- Downloads continue by themselves when MEGA's bandwidth limit ends.
 
 ## CLI Usage
 ```shell
@@ -59,6 +60,9 @@ Options:
 
       --proxy-file <FILE>
           Text file with one proxy per line. An address without a scheme is an HTTP proxy
+
+      --wait-for-quota
+          Wait for MEGA's bandwidth limit to end and continue, which can take hours
 
   -h, --help
           Print help (see a summary with '-h')

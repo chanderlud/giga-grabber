@@ -268,7 +268,9 @@ async fn test_session_out_of_bandwidth_pauses_tracked_downloads() {
 
     let events = session.handle_runner_message(RunnerMessage::OutOfBandwidth {
         session_id: session.id,
+        handle: first.node.handle.clone(),
         error: "MEGA is out of bandwidth".to_string(),
+        retry_after: None,
     });
 
     assert!(matches!(

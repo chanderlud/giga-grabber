@@ -74,6 +74,10 @@ pub(crate) struct Config {
     #[cfg(feature = "gui")]
     #[serde(default)]
     pub(crate) persist_download_sessions: bool,
+    /// Continue by itself after MEGA's bandwidth limit ends.
+    #[cfg(feature = "gui")]
+    #[serde(default = "default_resume_after_limit")]
+    pub(crate) resume_after_limit: bool,
     #[cfg(feature = "gui")]
     #[serde(flatten)]
     pub(crate) layout: DownloadsLayout,
@@ -100,6 +104,8 @@ impl Default for Config {
             check_for_updates: default_check_for_updates(),
             #[cfg(feature = "gui")]
             persist_download_sessions: false,
+            #[cfg(feature = "gui")]
+            resume_after_limit: default_resume_after_limit(),
             #[cfg(feature = "gui")]
             layout: DownloadsLayout::default(),
             download_dir: None,
@@ -217,6 +223,11 @@ impl Config {
 
 #[cfg(feature = "gui")]
 fn default_check_for_updates() -> bool {
+    true
+}
+
+#[cfg(feature = "gui")]
+fn default_resume_after_limit() -> bool {
     true
 }
 

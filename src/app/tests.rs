@@ -9,6 +9,7 @@ use crate::app::screens::import::ImportedFiles;
 use crate::app::screens::{ChooseFiles, ChooseFilesMessage, HomeMessage};
 use crate::config::Config;
 use crate::mega_client::tests::{file_node, file_node_with_contents};
+use crate::session::tests::session_id;
 use crate::session_persistence::{self, DownloadSessionRecord, SESSION_PATH, StopReason};
 use crate::worker::tests::mega_server::{MegaServer, damaged, recording, recording_download};
 use crate::worker::tests::share_server::{ShareServer, link};
@@ -16,7 +17,7 @@ use crate::{Download, MegaFile, RunnerMessage};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc::{Receiver, channel};
 use tokio::time::timeout;
 
@@ -613,4 +614,86 @@ async fn stopped_downloads_return_after_a_restart_and_can_all_be_retried() {
         assert_eq!(saved.expect(name), contents);
     }
     assert!(!app.session_file.exists(), "nothing is left to save");
+}
+
+/// Starts two downloads and lets MEGA refuse them for two hours.
+async fn limited_app(folder: &Path, config: Config) -> (App, Receiver<RunnerMessage>) {
+    let blocker = folder.join("blocker");
+    std::fs::write(&blocker, b"").expect("write blocker");
+    let (mut app, receiver) = test_app(config);
+    for handle in ["first", "second"] {
+        let node = file_node(handle, format!("{handle}.iso"), 1_024);
+        let file = MegaFile::new(node, PathBuf::from("Live"));
+        let download = Download::new(&file, &blocker);
+        app.home.add_active_download(download.clone());
+        app.queue_downloads(vec![QueuedDownload {
+            download,
+            source_url: format!("https://mega.nz/file/{handle}#key"),
+        }])
+        .expect("queue download");
+    }
+    let _ = app.update(Message::RunnerBatch(vec![RunnerMessage::OutOfBandwidth {
+        session_id: session_id(app.session.as_ref().unwrap()),
+        handle: "first".to_string(),
+        error: "MEGA is out of bandwidth".to_string(),
+        retry_after: Some(Duration::from_secs(2 * 60 * 60)),
+    }]));
+    (app, receiver)
+}
+
+fn is_paused(app: &App, handle: &str) -> bool {
+    app.home.active_downloads()[handle].is_paused()
+}
+
+#[tokio::test]
+async fn the_app_resumes_by_itself_after_the_limit() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let (mut app, _receiver) = limited_app(temp.path(), Config::default()).await;
+    let now = SystemTime::now();
+    let later = now + Duration::from_secs(2 * 60 * 60 + 60);
+
+    assert!(is_paused(&app, "first") && is_paused(&app, "second"));
+    assert!(app.error_modal.is_none(), "the notice replaces the dialog");
+    assert_eq!(
+        app.quota_notice(now).as_deref(),
+        Some("MEGA's bandwidth limit was reached. 2 downloads resume in 2 h.")
+    );
+
+    // Pausing by hand means the user decides when this one continues.
+    let _ = app.update(Message::Home(HomeMessage::PauseDownload(
+        "second".to_string(),
+    )));
+    assert!(
+        app.quota_notice(now)
+            .unwrap()
+            .contains("1 download resumes")
+    );
+    app.resume_after_limit(now);
+    assert!(is_paused(&app, "first"));
+    app.resume_after_limit(later);
+    assert!(!is_paused(&app, "first"));
+    assert!(is_paused(&app, "second"));
+    assert_eq!(app.quota_notice(later), None);
+    app.session.take().unwrap().abort_background();
+}
+
+#[tokio::test]
+async fn without_automatic_resume_the_user_starts_downloads_again() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let config = Config {
+        resume_after_limit: false,
+        ..Config::default()
+    };
+    let (mut app, _receiver) = limited_app(temp.path(), config).await;
+    let later = SystemTime::now() + Duration::from_secs(24 * 60 * 60);
+
+    assert!(app.error_modal.is_some());
+    app.resume_after_limit(later);
+    assert!(is_paused(&app, "first") && is_paused(&app, "second"));
+    assert!(app.quota_notice(later).unwrap().ends_with("to try again."));
+
+    let _ = app.update(Message::Home(HomeMessage::ResumeDownloads));
+    assert!(!is_paused(&app, "first") && !is_paused(&app, "second"));
+    assert_eq!(app.quota_notice(later), None);
+    app.session.take().unwrap().abort_background();
 }

@@ -277,13 +277,12 @@ pub(crate) enum RunnerMessage {
         outcome: TransferOutcome,
     },
     /// notifies the UI when non-critical errors bubble up
-    Error {
-        session_id: u64,
-        error: String,
-    },
+    Error { session_id: u64, error: String },
     OutOfBandwidth {
         session_id: u64,
+        handle: String,
         error: String,
+        retry_after: Option<Duration>,
     },
     /// may be emitted during shutdown
     Finished,
@@ -298,7 +297,10 @@ pub(crate) enum RetryDecision {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct OutOfBandwidthError;
+pub(crate) struct OutOfBandwidthError {
+    /// How long MEGA says the limit lasts, when it says so.
+    pub(crate) retry_after: Option<Duration>,
+}
 
 impl fmt::Display for OutOfBandwidthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -578,13 +580,18 @@ async fn worker<D: DownloadDriver>(
                         download_sender.send(download).await?;
                     }
                     Err(error) if error.downcast_ref::<OutOfBandwidthError>().is_some() => {
+                        let retry_after = error
+                            .downcast_ref::<OutOfBandwidthError>()
+                            .and_then(|limit| limit.retry_after);
                         error!("Error downloading file: {error:?}");
                         download.pause();
                         download.mark_paused_if_requested();
                         message_sender
                             .send(RunnerMessage::OutOfBandwidth {
                                 session_id: *session_id,
+                                handle: download.node.handle.clone(),
                                 error: error.to_string(),
+                                retry_after,
                             })
                             .await?;
 

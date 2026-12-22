@@ -24,6 +24,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tokio::fs::OpenOptions;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
@@ -35,6 +36,10 @@ use url::Url;
 const DEFAULT_API_ORIGIN: &str = "https://g.api.mega.co.nz/";
 /// safety margin for resuming partial downloads
 const RESUME_REWIND: u64 = 1024 * 1024;
+/// Seconds until the bandwidth limit ends, sent with HTTP status 509
+const TIME_LEFT_HEADER: &str = "x-mega-time-left";
+/// API error for an exhausted bandwidth limit
+const OVER_QUOTA: i64 = -17;
 
 /// File node vs folder node
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,7 +207,12 @@ impl MegaClient {
             result = req.send() => {
                 let response = result.context("MEGA file download request failed")?;
                 if is_out_of_bandwidth_status(response.status()) {
-                    return Err(OutOfBandwidthError.into());
+                    let retry_after = response
+                        .headers()
+                        .get(TIME_LEFT_HEADER)
+                        .and_then(|value| value.to_str().ok()?.trim().parse().ok())
+                        .and_then(seconds_left);
+                    return Err(OutOfBandwidthError { retry_after }.into());
                 }
                 response.error_for_status().context("MEGA file download HTTP error")?
             }
@@ -313,6 +323,10 @@ impl MegaClient {
             .next()
             .ok_or_else(|| anyhow::anyhow!("empty MEGA download response"))?;
 
+        if value.as_i64().or(value["e"].as_i64()) == Some(OVER_QUOTA) {
+            let retry_after = value["tl"].as_i64().and_then(seconds_left);
+            return Err(OutOfBandwidthError { retry_after }.into());
+        }
         if let Some(num) = value.as_i64() {
             bail!("MEGA download API error code {}", num);
         }
@@ -617,6 +631,13 @@ async fn matches_checksum(node: &Node, path: &Path) -> Result<bool> {
     })
     .await?
     .context("reading the file back to check it")
+}
+
+fn seconds_left(seconds: i64) -> Option<Duration> {
+    u64::try_from(seconds)
+        .ok()
+        .filter(|seconds| *seconds > 0)
+        .map(Duration::from_secs)
 }
 
 fn is_out_of_bandwidth_status(status: StatusCode) -> bool {

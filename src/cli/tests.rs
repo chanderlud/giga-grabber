@@ -1,4 +1,6 @@
-use super::{CliArgs, RequestedLink, download_files, load_downloads, merge_config_with_args};
+use super::{
+    CliArgs, LimitPolicy, RequestedLink, download_files, load_downloads, merge_config_with_args,
+};
 use crate::Download;
 use crate::ProxyMode;
 use crate::config::Config;
@@ -8,7 +10,7 @@ use crate::worker::tests::share_server::{ShareServer, link};
 use clap::Parser;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 
 const URL: &str = "https://mega.nz/file/QaUz1JqS#key";
@@ -64,7 +66,7 @@ async fn a_run_with_a_failed_file_is_not_a_success() {
         DriverAction::Complete,
     ]);
 
-    let summary = download_files(driver, sequential(), downloads.to_vec())
+    let summary = download_files(driver, sequential(), downloads.to_vec(), LimitPolicy::Stop)
         .await
         .expect("run downloads");
 
@@ -82,9 +84,12 @@ async fn files_left_when_the_bandwidth_limit_stops_a_run_are_unfinished() {
     let temp = TempDir::new().expect("temp dir");
     let downloads = ["disc-1.iso", "disc-2.iso", "disc-3.iso"]
         .map(|name| make_download(name, 4, temp.path().to_path_buf()));
-    let driver = driver(vec![DriverAction::Complete, DriverAction::OutOfBandwidth]);
+    let driver = driver(vec![
+        DriverAction::Complete,
+        DriverAction::OutOfBandwidth(None),
+    ]);
 
-    let summary = download_files(driver, sequential(), downloads.to_vec())
+    let summary = download_files(driver, sequential(), downloads.to_vec(), LimitPolicy::Stop)
         .await
         .expect("run downloads");
 
@@ -98,7 +103,7 @@ async fn files_already_on_disk_count_as_downloaded() {
     std::fs::write(temp.path().join("cover.jpg"), b"done").expect("write existing file");
     let downloads = vec![make_download("cover.jpg", 4, temp.path().to_path_buf())];
 
-    let summary = download_files(driver(vec![]), sequential(), downloads)
+    let summary = download_files(driver(vec![]), sequential(), downloads, LimitPolicy::Stop)
         .await
         .expect("run downloads");
 
@@ -270,7 +275,7 @@ async fn an_item_inside_a_share_downloads_and_verifies() {
     let links = requested(&[link("/file/slides2"), link("/file/notes")]);
     let (downloads, _) = load_downloads(&client, &links, temp.path()).await;
 
-    let summary = download_files(client, sequential(), downloads)
+    let summary = download_files(client, sequential(), downloads, LimitPolicy::Stop)
         .await
         .expect("run downloads");
 
@@ -278,4 +283,35 @@ async fn an_item_inside_a_share_downloads_and_verifies() {
     let read = |name: &str| std::fs::read_to_string(temp.path().join(name)).unwrap();
     assert_eq!(read("slides.pdf"), "second slides");
     assert_eq!(read("notes.txt"), "extra notes");
+}
+
+#[tokio::test]
+async fn a_run_that_waits_for_the_limit_finishes_every_file() {
+    let temp = TempDir::new().expect("temp dir");
+    let downloads = ["disc-1.iso", "disc-2.iso", "disc-3.iso"]
+        .map(|name| make_download(name, 4, temp.path().to_path_buf()));
+    let three_hours = Some(Duration::from_secs(3 * 60 * 60));
+    let driver = driver(vec![
+        DriverAction::Complete,
+        DriverAction::OutOfBandwidth(three_hours),
+    ]);
+    // The first check of the clock already finds the limit in the past.
+    let tomorrow = || SystemTime::now() + Duration::from_secs(24 * 60 * 60);
+
+    let summary = download_files(
+        driver.clone(),
+        sequential(),
+        downloads.to_vec(),
+        LimitPolicy::Wait(tomorrow),
+    )
+    .await
+    .expect("run downloads");
+
+    assert!(summary.succeeded());
+    assert_eq!(summary.describe(), "3 downloaded");
+    assert_eq!(
+        driver.call_count(),
+        4,
+        "only the limited file is tried twice"
+    );
 }
