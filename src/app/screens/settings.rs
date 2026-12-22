@@ -8,6 +8,7 @@ use crate::config::{
     Config, GraphColors, GraphHeight, GraphPlacement, GraphStyle, GraphWindow, LayoutPreset,
     LayoutToggle, MAX_CONCURRENCY, MAX_MAX_WORKERS, MIN_CONCURRENCY, MIN_MAX_WORKERS,
 };
+use crate::input_files::{parse_proxy, read_proxies};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, button, checkbox, container, pick_list, scrollable, slider, space, svg, text,
@@ -17,10 +18,10 @@ use iced::{Alignment, Color, Element, Length, Theme};
 use native_dialog::FileDialogBuilder;
 use num_traits::cast::ToPrimitive;
 use std::borrow::Cow;
+use std::fs::File;
 use std::io::Read;
 use std::ops::RangeInclusive;
 use std::time::Duration;
-use url::Url;
 
 /// Caps the settings pane so rows don't stretch across very wide windows.
 const SETTINGS_MAX_WIDTH: f32 = 640.0;
@@ -144,7 +145,7 @@ impl Settings {
             if self.config.proxies.is_empty()
                 || config_proxy.as_deref() != Some(self.proxy_input.as_str())
             {
-                if let Ok(proxy) = Url::parse(&self.proxy_input) {
+                if let Ok(proxy) = parse_proxy(&self.proxy_input) {
                     self.config.proxies = vec![proxy];
                 } else {
                     return Action::ShowError("Invalid proxy URL".to_string());
@@ -271,27 +272,10 @@ impl Settings {
                     .open_single_file()
                     .location
                 {
-                    match std::fs::File::open(file_path) {
-                        Ok(mut file) => {
-                            let mut contents = String::new();
-                            file.read_to_string(&mut contents).unwrap();
-
-                            let mut any_added = false;
-                            for line in contents.lines() {
-                                if let Ok(url) = Url::parse(line) {
-                                    self.config.proxies.push(url);
-                                    any_added = true;
-                                }
-                            }
-
-                            if any_added {
-                                self.rebuild_available = true;
-                            }
-                        }
-                        Err(error) => {
-                            return Action::ShowError(format!("Failed to open file: {}", error));
-                        }
-                    }
+                    return match File::open(file_path) {
+                        Ok(file) => self.add_proxies_from(file),
+                        Err(error) => Action::ShowError(format!("Failed to open file: {error}")),
+                    };
                 }
 
                 Action::None
@@ -315,6 +299,28 @@ impl Settings {
                 Action::None
             }
         }
+    }
+
+    /// Adds every usable proxy from a list and names the lines that were skipped.
+    fn add_proxies_from(&mut self, list: impl Read) -> Action {
+        let (proxies, invalid) = match read_proxies(list) {
+            Ok(result) => result,
+            Err(error) => {
+                return Action::ShowError(format!("Failed to read proxy list: {error}"));
+            }
+        };
+        if !proxies.is_empty() {
+            self.config.proxies.extend(proxies);
+            self.rebuild_available = true;
+        }
+        if invalid.is_empty() {
+            return Action::None;
+        }
+        let lines: Vec<String> = invalid.iter().map(|line| line.number.to_string()).collect();
+        Action::ShowError(format!(
+            "Skipped lines that are not proxies: {}",
+            lines.join(", ")
+        ))
     }
 
     pub(crate) fn view(&self) -> Element<'_, Message> {
@@ -874,6 +880,27 @@ mod tests {
 
         assert!(!settings.rebuild_available);
         assert_eq!(settings.config.layout, Config::default().layout);
+    }
+
+    #[test]
+    fn importing_proxies_keeps_the_usable_ones_and_names_the_rest() {
+        let mut settings = Settings::new(Config::default());
+
+        let list = "1.2.3.4:1000\nnot a proxy\nsocks5://5.6.7.8:2000\nftp://9.9.9.9\n";
+        let Action::ShowError(error) = settings.add_proxies_from(list.as_bytes()) else {
+            panic!("skipped lines must be reported");
+        };
+        assert_eq!(error, "Skipped lines that are not proxies: 2, 4");
+        assert_eq!(settings.config.proxies.len(), 2);
+        assert!(settings.rebuild_available);
+
+        // A UTF-16 file from a Windows editor used to crash the app.
+        let utf16 = [0xff, 0xfe, b'1', 0, b'.', 0];
+        assert!(matches!(
+            settings.add_proxies_from(&utf16[..]),
+            Action::ShowError(_)
+        ));
+        assert_eq!(settings.config.proxies.len(), 2);
     }
 
     #[test]

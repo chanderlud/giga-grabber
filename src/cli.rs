@@ -1,17 +1,23 @@
 use crate::config::Config;
-use crate::mega_client::NodeKind;
-use crate::worker::mega_client::mega_builder;
+use crate::input_files::{parse_proxy, read_lines, read_proxies};
+use crate::mega_client::{MegaClient, NodeKind, mega_builder};
+use crate::public_link::PublicLink;
 use crate::{
-    Download, DownloadDriver, ProxyMode, RunnerMessage, SessionEvent, TransferOutcome,
-    TransferSession, build_file_tree, format_size,
+    Download, DownloadDriver, MegaFile, ProxyMode, RunnerMessage, SessionEvent, TransferOutcome,
+    TransferSession, fetch_files, format_size,
 };
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use indicatif::{ProgressBar, ProgressStyle};
 use log::error;
+use std::collections::HashSet;
+use std::fs::File;
+use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::sync::mpsc::channel;
+use url::Url;
 
 #[derive(Parser, Debug, Clone)]
 #[command(
@@ -20,9 +26,22 @@ use tokio::sync::mpsc::channel;
     about = "High-performance MEGA downloader"
 )]
 pub(crate) struct CliArgs {
-    /// MEGA URL to download
-    #[arg(help = "MEGA URL to download")]
-    pub(crate) url: String,
+    /// MEGA links to download
+    #[arg(
+        value_name = "URL",
+        required_unless_present = "input_file",
+        help = "MEGA links to download"
+    )]
+    pub(crate) urls: Vec<String>,
+
+    /// Text file with one MEGA link per line
+    #[arg(
+        short = 'i',
+        long,
+        value_name = "FILE",
+        help = "Text file with one MEGA link per line, or - to read from standard input"
+    )]
+    pub(crate) input_file: Option<PathBuf>,
 
     /// Maximum number of concurrent download workers (1-10, default: 10)
     #[arg(
@@ -68,6 +87,21 @@ pub(crate) struct CliArgs {
         help = "Proxy URL (can be specified multiple times for random mode)"
     )]
     pub(crate) proxies: Vec<String>,
+
+    /// Text file with one proxy per line
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Text file with one proxy per line. An address without a scheme is an HTTP proxy"
+    )]
+    pub(crate) proxy_file: Option<PathBuf>,
+}
+
+/// A link the user asked for and where it came from.
+struct RequestedLink {
+    text: String,
+    /// Names the link in error messages.
+    source: String,
 }
 
 impl CliArgs {
@@ -83,25 +117,75 @@ impl CliArgs {
         self.min_retry_delay.map(Duration::from_secs)
     }
 
-    pub(crate) fn parse_proxies(&self) -> Result<Vec<url::Url>> {
-        self.proxies
+    /// Collects the proxies from the command line and the proxy file. Any line
+    /// that is not a proxy is an error, so a typo cannot go unnoticed.
+    fn requested_proxies(&self) -> Result<Vec<Url>> {
+        let mut proxies = self
+            .proxies
             .iter()
-            .map(|p| url::Url::parse(p).with_context(|| format!("Invalid proxy URL: {p}")))
-            .collect()
+            .map(|proxy| parse_proxy(proxy))
+            .collect::<Result<Vec<Url>>>()?;
+        if let Some(path) = &self.proxy_file {
+            let name = path.display();
+            let (listed, invalid) = File::open(path)
+                .and_then(read_proxies)
+                .with_context(|| format!("Failed to read {name}"))?;
+            if let Some(line) = invalid.first() {
+                bail!(
+                    "{name} line {}: Invalid proxy URL: {}",
+                    line.number,
+                    line.text
+                );
+            }
+            if listed.is_empty() {
+                bail!("No proxies found in {name}");
+            }
+            proxies.extend(listed);
+        }
+        Ok(proxies)
     }
 
     /// Proxies given without a mode are used, so traffic never goes out
     /// directly when the user asked for a proxy.
-    fn selected_proxy_mode(&self) -> Result<ProxyMode> {
-        match (self.proxy_mode, self.proxies.len()) {
+    fn selected_proxy_mode(&self, proxy_count: usize) -> Result<ProxyMode> {
+        match (self.proxy_mode, proxy_count) {
             (Some(ProxyMode::None), 1..) => {
-                bail!("--proxies cannot be combined with --proxy-mode none")
+                bail!("proxies cannot be combined with --proxy-mode none")
             }
             (Some(proxy_mode), _) => Ok(proxy_mode),
             (None, 0) => Ok(ProxyMode::None),
             (None, 1) => Ok(ProxyMode::Single),
             (None, _) => Ok(ProxyMode::Random),
         }
+    }
+
+    /// Collects the links from the command line and the input file, in order.
+    fn requested_links(&self) -> Result<Vec<RequestedLink>> {
+        let mut links: Vec<RequestedLink> = self
+            .urls
+            .iter()
+            .map(|url| RequestedLink {
+                text: url.clone(),
+                source: url.clone(),
+            })
+            .collect();
+        if let Some(path) = &self.input_file {
+            let (name, lines) = if path.as_os_str() == "-" {
+                ("standard input".to_string(), read_lines(io::stdin()))
+            } else {
+                let lines = File::open(path).and_then(read_lines);
+                (path.display().to_string(), lines)
+            };
+            let lines = lines.with_context(|| format!("Failed to read {name}"))?;
+            if lines.is_empty() && links.is_empty() {
+                bail!("No links found in {name}");
+            }
+            links.extend(lines.into_iter().map(|line| RequestedLink {
+                source: format!("{name} line {}", line.number),
+                text: line.text,
+            }));
+        }
+        Ok(links)
     }
 }
 
@@ -166,10 +250,8 @@ fn merge_config_with_args(args: &CliArgs) -> Result<Config> {
     if let Some(min_retry_delay) = args.min_retry_delay_duration() {
         base_config.min_retry_delay = min_retry_delay;
     }
-    base_config.proxy_mode = args.selected_proxy_mode()?;
-    if !args.proxies.is_empty() {
-        base_config.proxies = args.parse_proxies()?;
-    }
+    base_config.proxies = args.requested_proxies()?;
+    base_config.proxy_mode = args.selected_proxy_mode(base_config.proxies.len())?;
 
     base_config.normalize();
     base_config.validate().map_err(|msg| anyhow::anyhow!(msg))?;
@@ -191,41 +273,22 @@ pub(crate) fn main(args: CliArgs) -> i32 {
     }
 }
 
-/// Run a simple CLI download given a MEGA URL.
-/// This uses the same worker pipeline as the GUI and shows a progress bar.
-/// Returns whether every file was downloaded.
+/// Downloads the files behind every requested link with the same worker
+/// pipeline as the GUI. Returns whether every link and file succeeded.
 async fn run_cli(args: CliArgs) -> Result<bool> {
     let config = merge_config_with_args(&args)?;
+    let links = args.requested_links()?;
     let client = mega_builder(&config)?;
-    let url = args.url.clone();
 
-    let nodes = client
-        .fetch_public_nodes(&url)
-        .await
-        .with_context(|| format!("Failed to fetch files for URL: {url}"))?;
-    let files = build_file_tree(&nodes);
-
-    // flatten all files
-    let mut downloads: Vec<Download> = Vec::new();
-
-    for root in &files {
-        for mf in root.iter() {
-            if mf.node.kind == NodeKind::Folder {
-                continue;
-            }
-            downloads.push(Download::new(mf));
-        }
-    }
-
+    let (downloads, failed_links) = load_downloads(&client, &links).await;
     if downloads.is_empty() {
-        println!("No downloadable files found for URL: {url}");
-        return Ok(true);
+        if failed_links == 0 {
+            println!("No downloadable files found");
+        }
+        return Ok(failed_links == 0);
     }
 
-    println!(
-        "Starting download of {} file(s) from {url}",
-        downloads.len()
-    );
+    println!("Starting download of {} file(s)", downloads.len());
     let summary = download_files(client, config, downloads).await?;
 
     for failure in &summary.failed {
@@ -234,8 +297,47 @@ async fn run_cli(args: CliArgs) -> Result<bool> {
     for path in &summary.unverified {
         eprintln!("Checksum mismatch: saved as {path}");
     }
-    println!("{}", summary.describe());
-    Ok(summary.succeeded())
+    let mut description = summary.describe();
+    if failed_links > 0 {
+        description.push_str(&format!(", {failed_links} link(s) could not be loaded"));
+    }
+    println!("{description}");
+    Ok(summary.succeeded() && failed_links == 0)
+}
+
+/// Loads the files behind each link and reports the links that do not work.
+/// Files that several links share are listed once. Returns the downloads and
+/// how many links failed.
+async fn load_downloads(client: &MegaClient, links: &[RequestedLink]) -> (Vec<Download>, usize) {
+    let mut handles = HashSet::new();
+    let mut downloads = Vec::new();
+    let mut failed_links = 0;
+
+    for link in links {
+        let files = match load_files(client, link).await {
+            Ok(files) => files,
+            Err(error) => {
+                error!("{}: {error:?}", link.source);
+                eprintln!("Error: {}: {error:#}", link.source);
+                failed_links += 1;
+                continue;
+            }
+        };
+        downloads.extend(
+            files
+                .iter()
+                .flat_map(MegaFile::iter)
+                .filter(|file| file.node.kind == NodeKind::File)
+                .filter(|file| handles.insert(file.node.handle.clone()))
+                .map(Download::new),
+        );
+    }
+
+    (downloads, failed_links)
+}
+
+async fn load_files(client: &MegaClient, link: &RequestedLink) -> Result<Vec<MegaFile>> {
+    fetch_files(client, &PublicLink::parse(&link.text)?).await
 }
 
 /// Downloads every file with a progress bar and reports how each one ended.

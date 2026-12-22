@@ -1,13 +1,13 @@
-use crate::MegaFile;
 use crate::app::components::loading_wheel::LoadingWheelWidget;
 use crate::app::helpers::{IndexMap, UrlInput, UrlStatus};
 use crate::app::screens::{CHECK_ICON, TRASH_ICON};
 use crate::app::styles;
-use crate::get_files;
 use crate::mega_client::MegaClient;
+use crate::public_link::PublicLink;
+use crate::{MegaFile, fetch_files};
 use iced::widget::*;
 use iced::{Alignment, Element, Length, Task, clipboard};
-use regex::Regex;
+use log::error;
 
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
@@ -20,7 +20,7 @@ pub(crate) enum Message {
     /// load all URLs
     AddAllUrls,
     /// file loading result
-    GotFiles(Result<(Vec<MegaFile>, String, usize), usize>),
+    GotFiles(Result<(Vec<MegaFile>, String, usize), (usize, String)>),
     /// URL text input changed
     UrlInput((usize, String)),
     /// add new URL input field
@@ -43,15 +43,12 @@ pub(crate) struct ImportedFiles {
 
 pub(crate) struct Import {
     url_input: IndexMap<UrlInput>,
-    url_regex: Regex,
 }
 
 impl Import {
     pub(crate) fn new() -> Self {
         Self {
             url_input: IndexMap::default(),
-            url_regex: Regex::new(r"https?://mega\.nz/(folder|file)/([\dA-Za-z]+)#([\dA-Za-z-_]+)")
-                .unwrap(),
         }
     }
 
@@ -67,7 +64,9 @@ impl Import {
             Message::GotClipboard(contents) => {
                 if let Some(input) = contents {
                     let stripped = input.trim();
-                    if self.url_regex.is_match(stripped) {
+                    if let Err(error) = PublicLink::parse(stripped) {
+                        Action::ShowError(format!("Invalid URL: {error}"))
+                    } else {
                         // create new url input with url as value
                         let index = self.url_input.insert(UrlInput {
                             value: stripped.to_string(),
@@ -76,8 +75,6 @@ impl Import {
 
                         // load the url
                         Action::Run(Task::perform(async move { index }, Message::AddUrl))
-                    } else {
-                        Action::ShowError("Invalid URL".to_string())
                     }
                 } else {
                     Action::ShowError("Clipboard is empty".to_string())
@@ -87,28 +84,33 @@ impl Import {
                 // get input from index
                 if let Some(input) = self.url_input.get_mut(index) {
                     // check if url is valid
-                    if !self.url_regex.is_match(&input.value) {
-                        input.status = UrlStatus::Invalid;
-                        Action::None
-                    } else {
-                        match input.status {
+                    match PublicLink::parse(&input.value) {
+                        Err(_) => {
+                            input.status = UrlStatus::Invalid;
+                            Action::None
+                        }
+                        Ok(link) => match input.status {
                             // dont do anything if url is already loading or loaded
                             UrlStatus::Loading | UrlStatus::Loaded => Action::None,
                             _ => {
                                 input.status = UrlStatus::Loading; // set status to loading
                                 let mega = MegaClient::clone(mega);
-                                let url = input.value.clone();
-                                let source_url = url.clone();
+                                let source_url = input.value.trim().to_string();
 
                                 Action::Run(Task::perform(
                                     async move {
-                                        let (files, index) = get_files(mega, url, index).await?;
-                                        Ok((files, source_url, index))
+                                        match fetch_files(&mega, &link).await {
+                                            Ok(files) => Ok((files, source_url, index)),
+                                            Err(error) => {
+                                                error!("Error fetching files: {error:?}");
+                                                Err((index, format!("{error:#}")))
+                                            }
+                                        }
                                     },
                                     Message::GotFiles,
                                 ))
                             }
-                        }
+                        },
                     }
                 } else {
                     Action::ShowError("An error occurred".to_string())
@@ -134,13 +136,11 @@ impl Import {
                         Action::ShowError("An error occurred".to_string())
                     }
                 }
-                Err(index) => {
+                Err((index, error)) => {
                     if let Some(input) = self.url_input.get_mut(index) {
                         input.status = UrlStatus::Invalid;
-                        Action::None
-                    } else {
-                        Action::ShowError("An error occurred".to_string())
                     }
+                    Action::ShowError(format!("Failed to load link: {error}"))
                 }
             },
             Message::UrlInput((index, value)) => {
@@ -254,5 +254,61 @@ impl Import {
         }
 
         inputs.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Action, Import, Message};
+    use crate::app::helpers::UrlStatus;
+    use crate::config::Config;
+    use crate::mega_client::mega_builder;
+
+    #[test]
+    fn links_are_checked_the_same_way_the_client_reads_them() {
+        let mega = mega_builder(&Config::default()).expect("build client");
+        let folder_key = "bSruKSPPubdCmm5harBJOQ";
+        for (link, is_valid) in [
+            (
+                format!("https://mega.nz/folder/YPV0nCKS#{folder_key}"),
+                true,
+            ),
+            (
+                format!("http://mega.nz/folder/YPV0nCKS#{folder_key}/folder/8XEhXTwT"),
+                true,
+            ),
+            (format!(" https://mega.nz/#F!YPV0nCKS!{folder_key} "), true),
+            (format!("https://mega.nz/file/YPV0nCKS#{folder_key}"), false),
+            (
+                format!("see https://mega.nz/folder/YPV0nCKS#{folder_key}"),
+                false,
+            ),
+            (String::new(), false),
+        ] {
+            let mut import = Import::new();
+            import.update(Message::UrlInput((0, link.clone())), &mega);
+            let action = import.update(Message::AddUrl(0), &mega);
+            let status = import.url_input.get_mut(0).expect("input").status;
+
+            assert_eq!(matches!(action, Action::Run(_)), is_valid, "{link:?}");
+            assert_eq!(status == UrlStatus::Loading, is_valid, "{link:?}");
+            assert_eq!(status == UrlStatus::Invalid, !is_valid, "{link:?}");
+        }
+    }
+
+    #[test]
+    fn a_link_that_fails_to_load_shows_the_reason() {
+        let mega = mega_builder(&Config::default()).expect("build client");
+        let mut import = Import::new();
+        let reason = "the shared folder has no item with ID 8XEhXTwT".to_string();
+
+        let action = import.update(Message::GotFiles(Err((0, reason.clone()))), &mega);
+
+        let Action::ShowError(error) = action else {
+            panic!("the reason must be shown");
+        };
+        assert!(error.ends_with(&reason), "{error}");
+        let status = import.url_input.get_mut(0).expect("input").status;
+        assert!(status == UrlStatus::Invalid);
     }
 }

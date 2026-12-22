@@ -4,7 +4,8 @@ use crate::app::screens::choose_files::QueuedDownload;
 use crate::app::screens::import::ImportedFiles;
 use crate::app::screens::*;
 use crate::config::Config;
-use crate::mega_client::MegaClient;
+use crate::mega_client::{MegaClient, Node};
+use crate::public_link::PublicLink;
 use crate::session_persistence::{self, DownloadSessionRecord};
 use crate::update_check::{self, ReleaseInfo, UpdateCheckError, UpdateStatus};
 use crate::worker::mega_client::mega_builder;
@@ -672,6 +673,10 @@ fn snapshot_records(
     Ok(records.into_values().collect())
 }
 
+async fn fetch_source(mega: &MegaClient, url: &str) -> anyhow::Result<HashMap<String, Node>> {
+    mega.fetch_public_nodes(&PublicLink::parse(url)?).await
+}
+
 async fn restore_downloads(mega: MegaClient) -> Result<RestoredDownloads, String> {
     let records = session_persistence::load().map_err(|error| error.to_string())?;
     let mut records_by_url: HashMap<String, Vec<DownloadSessionRecord>> = HashMap::new();
@@ -686,7 +691,7 @@ async fn restore_downloads(mega: MegaClient) -> Result<RestoredDownloads, String
     let mut retained_records = Vec::new();
     let mut errors = Vec::new();
     for (source_url, records) in records_by_url {
-        let nodes = match mega.fetch_public_nodes(&source_url).await {
+        let nodes = match fetch_source(&mega, &source_url).await {
             Ok(nodes) => nodes,
             Err(error) => {
                 errors.push(format!("Failed to restore {source_url}: {error}"));

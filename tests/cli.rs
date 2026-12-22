@@ -1,15 +1,26 @@
 //! Runs the built program the way a script would.
 
-use std::process::{Command, Output};
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
 
 fn giga_grabber(arguments: &[&str]) -> Output {
+    giga_grabber_with_input(arguments, "")
+}
+
+fn giga_grabber_with_input(arguments: &[&str], input: &str) -> Output {
     // The program writes its log to the working directory.
     let folder = tempfile::tempdir().expect("working directory");
-    Command::new(env!("CARGO_BIN_EXE_giga_grabber"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_giga_grabber"))
         .args(arguments)
         .current_dir(folder.path())
-        .output()
-        .expect("run giga_grabber")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run giga_grabber");
+    // The program only reads its input when asked to, so a closed pipe is fine.
+    let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+    child.wait_with_output().expect("giga_grabber finishes")
 }
 
 #[test]
@@ -39,4 +50,32 @@ fn conflicting_proxy_options_fail_before_any_download() {
 
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("--proxy-mode none"), "{stderr}");
+}
+
+#[test]
+fn every_bad_link_from_standard_input_is_reported_by_line() {
+    let links = "# albums\nhttps://example.com/a\n\nhttps://mega.nz/file/QaUz1JqS\n";
+    let output = giga_grabber_with_input(&["--input-file", "-"], links);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("standard input line 2: unsupported MEGA URL"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("standard input line 4: missing #key"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_missing_or_empty_input_file_is_an_error() {
+    let missing = giga_grabber(&["-i", "missing.txt"]);
+    let empty = giga_grabber_with_input(&["-i", "-"], "# nothing\n");
+
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Failed to read missing.txt"));
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("No links found in standard input"));
 }

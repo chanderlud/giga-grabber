@@ -9,17 +9,21 @@ A fast and stable [Mega](https://mega.nz) downloader using Reqwest for HTTP and 
 - End-to-end encryption for all downloads.
 - Download speeds can exceed 70MB/s on a single worker in ideal conditions.
 - Cross-platform support (Windows, macOS, and Linux).
-- Simple CLI for downloading files & folders.
+- Simple CLI for downloading files & folders, one link at a time or from a list.
+- Links to a single file or folder inside a share download only that item.
 
 ## CLI Usage
 ```shell
-Usage: giga_grabber.exe [OPTIONS] <URL>
+Usage: giga_grabber.exe [OPTIONS] [URL]...
 
 Arguments:
-  <URL>
-          MEGA URL to download
+  [URL]...
+          MEGA links to download
 
 Options:
+  -i, --input-file <FILE>
+          Text file with one MEGA link per line, or - to read from standard input
+
       --max-workers <MAX_WORKERS>
           Maximum number of concurrent download workers (1-10, default: 10)
 
@@ -49,6 +53,9 @@ Options:
       --proxies <PROXIES>
           Proxy URL (can be specified multiple times for random mode)
 
+      --proxy-file <FILE>
+          Text file with one proxy per line. An address without a scheme is an HTTP proxy
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -56,7 +63,9 @@ Options:
           Print version
 ```
 
-The exit code is 0 when every file was downloaded and 1 when any file failed or was left unfinished.
+Blank lines and lines that begin with `#` are skipped in both kinds of file.
+
+The exit code is 0 when every file was downloaded and 1 when any link or file failed or was left unfinished.
 
 ## GUI
 
