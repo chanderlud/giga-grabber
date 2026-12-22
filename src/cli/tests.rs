@@ -222,7 +222,12 @@ async fn a_link_to_an_item_loads_only_that_item_at_the_top_level() {
         ),
         ("/file/slides2", vec![("slides.pdf", "slides2")]),
     ] {
-        let (downloads, failed) = load_downloads(&client, &requested(&[link(selected)])).await;
+        let (downloads, failed) = load_downloads(
+            &client,
+            &requested(&[link(selected)]),
+            Path::new("downloads"),
+        )
+        .await;
         assert_eq!(failed, 0);
         let mut expected: Vec<_> = expected
             .into_iter()
@@ -243,7 +248,8 @@ async fn a_batch_continues_past_bad_links_and_lists_shared_files_once() {
         link(""),
     ];
 
-    let (downloads, failed) = load_downloads(&server.client(), &requested(&links)).await;
+    let (downloads, failed) =
+        load_downloads(&server.client(), &requested(&links), Path::new("downloads")).await;
 
     assert_eq!(failed, 2);
     let handles: Vec<_> = paths(&downloads)
@@ -261,14 +267,8 @@ async fn an_item_inside_a_share_downloads_and_verifies() {
     let temp = TempDir::new().expect("temp dir");
     let server = course_server().await;
     let client = server.client();
-    let (mut downloads, _) = load_downloads(
-        &client,
-        &requested(&[link("/file/slides2"), link("/file/notes")]),
-    )
-    .await;
-    for download in &mut downloads {
-        download.file_path = temp.path().join(&download.file_path);
-    }
+    let links = requested(&[link("/file/slides2"), link("/file/notes")]);
+    let (downloads, _) = load_downloads(&client, &links, temp.path()).await;
 
     let summary = download_files(client, sequential(), downloads)
         .await

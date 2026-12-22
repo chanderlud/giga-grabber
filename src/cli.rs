@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::config::{Config, prepare_download_dir};
 use crate::input_files::{parse_proxy, read_lines, read_proxies};
 use crate::mega_client::{MegaClient, NodeKind, mega_builder};
 use crate::public_link::PublicLink;
@@ -13,7 +13,7 @@ use log::error;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::sync::mpsc::channel;
@@ -42,6 +42,15 @@ pub(crate) struct CliArgs {
         help = "Text file with one MEGA link per line, or - to read from standard input"
     )]
     pub(crate) input_file: Option<PathBuf>,
+
+    /// Folder to save files in
+    #[arg(
+        short,
+        long,
+        value_name = "DIR",
+        help = "Folder to save files in, created when missing (default: downloads)"
+    )]
+    pub(crate) output: Option<PathBuf>,
 
     /// Maximum number of concurrent download workers (1-10, default: 10)
     #[arg(
@@ -250,6 +259,7 @@ fn merge_config_with_args(args: &CliArgs) -> Result<Config> {
     if let Some(min_retry_delay) = args.min_retry_delay_duration() {
         base_config.min_retry_delay = min_retry_delay;
     }
+    base_config.download_dir = args.output.clone();
     base_config.proxies = args.requested_proxies()?;
     base_config.proxy_mode = args.selected_proxy_mode(base_config.proxies.len())?;
 
@@ -280,13 +290,16 @@ async fn run_cli(args: CliArgs) -> Result<bool> {
     let links = args.requested_links()?;
     let client = mega_builder(&config)?;
 
-    let (downloads, failed_links) = load_downloads(&client, &links).await;
+    let folder = config.download_dir();
+    let (downloads, failed_links) = load_downloads(&client, &links, folder).await;
     if downloads.is_empty() {
         if failed_links == 0 {
             println!("No downloadable files found");
         }
         return Ok(failed_links == 0);
     }
+    prepare_download_dir(folder)
+        .with_context(|| format!("Cannot save files in {}", folder.display()))?;
 
     println!("Starting download of {} file(s)", downloads.len());
     let summary = download_files(client, config, downloads).await?;
@@ -308,7 +321,11 @@ async fn run_cli(args: CliArgs) -> Result<bool> {
 /// Loads the files behind each link and reports the links that do not work.
 /// Files that several links share are listed once. Returns the downloads and
 /// how many links failed.
-async fn load_downloads(client: &MegaClient, links: &[RequestedLink]) -> (Vec<Download>, usize) {
+async fn load_downloads(
+    client: &MegaClient,
+    links: &[RequestedLink],
+    folder: &Path,
+) -> (Vec<Download>, usize) {
     let mut handles = HashSet::new();
     let mut downloads = Vec::new();
     let mut failed_links = 0;
@@ -329,7 +346,7 @@ async fn load_downloads(client: &MegaClient, links: &[RequestedLink]) -> (Vec<Do
                 .flat_map(MegaFile::iter)
                 .filter(|file| file.node.kind == NodeKind::File)
                 .filter(|file| handles.insert(file.node.handle.clone()))
-                .map(Download::new),
+                .map(|file| Download::new(file, folder)),
         );
     }
 

@@ -34,17 +34,13 @@ fn share(root_name: &str, files: &[(&str, &str)]) -> Vec<MegaFile> {
     build_file_tree(&nodes)
 }
 
-/// Creates downloads for every file, saved under `root` instead of ./downloads.
+/// Creates downloads for every file, saved under `root`.
 fn downloads_in(root: &Path, files: &[MegaFile]) -> Vec<Download> {
     files
         .iter()
         .flat_map(MegaFile::iter)
         .filter(|file| file.node.kind == NodeKind::File)
-        .map(|file| {
-            let mut download = Download::new(file);
-            download.file_path = root.join(&download.file_path);
-            download
-        })
+        .map(|file| Download::new(file, root))
         .collect()
 }
 
@@ -214,7 +210,10 @@ async fn the_same_file_name_from_two_links_is_saved_twice() {
     let temp = TempDir::new().expect("temp dir");
     let downloads = ["first-link", "second-link"].map(|handle| {
         let node = file_node(handle, "movie.mkv", 8);
-        Download::new(&MegaFile::new(node, temp.path().to_path_buf()))
+        Download::new(
+            &MegaFile::new(node, temp.path().to_path_buf()),
+            Path::new("downloads"),
+        )
     });
 
     run_to_completion(downloads.to_vec()).await;

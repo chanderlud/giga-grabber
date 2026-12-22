@@ -30,6 +30,8 @@ pub(crate) const MIN_MAX_WORKERS: usize = 1;
 pub(crate) const MAX_MAX_WORKERS: usize = 10;
 pub(crate) const MIN_CONCURRENCY: usize = 1;
 pub(crate) const MAX_CONCURRENCY: usize = 100;
+/// Relative to the directory the app was started in.
+pub(crate) const DEFAULT_DOWNLOAD_DIR: &str = "downloads";
 
 #[derive(Debug)]
 pub(crate) enum Error {
@@ -75,6 +77,9 @@ pub(crate) struct Config {
     #[cfg(feature = "gui")]
     #[serde(flatten)]
     pub(crate) layout: DownloadsLayout,
+    /// Folder for new downloads. The default folder is used when missing.
+    #[serde(default)]
+    pub(crate) download_dir: Option<PathBuf>,
     pub(crate) max_workers: usize,
     pub(crate) concurrency_budget: usize,
     pub(crate) max_retries: u32,
@@ -97,6 +102,7 @@ impl Default for Config {
             persist_download_sessions: false,
             #[cfg(feature = "gui")]
             layout: DownloadsLayout::default(),
+            download_dir: None,
             max_workers: 10,
             concurrency_budget: 10,
             max_retries: 3,
@@ -152,6 +158,12 @@ impl Config {
         let file = File::create(path)?;
         serde_json::to_writer_pretty(file, self)?;
         Ok(())
+    }
+
+    pub(crate) fn download_dir(&self) -> &Path {
+        self.download_dir
+            .as_deref()
+            .unwrap_or(Path::new(DEFAULT_DOWNLOAD_DIR))
     }
 
     pub(crate) fn weighted_concurrency_budget(&self) -> usize {
@@ -330,6 +342,14 @@ fn build_vanilla_theme() -> Theme {
             is_dark: true,
         },
     )
+}
+
+/// Creates a download folder when needed and checks that files can be saved in it.
+pub(crate) fn prepare_download_dir(folder: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let probe = folder.join(format!(".giga-grabber-{}", std::process::id()));
+    File::create_new(&probe)?;
+    std::fs::remove_file(probe)
 }
 
 fn config_backup_path() -> PathBuf {

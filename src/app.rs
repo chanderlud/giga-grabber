@@ -3,7 +3,7 @@ use crate::app::helpers::*;
 use crate::app::screens::choose_files::QueuedDownload;
 use crate::app::screens::import::ImportedFiles;
 use crate::app::screens::*;
-use crate::config::Config;
+use crate::config::{Config, DEFAULT_DOWNLOAD_DIR};
 use crate::mega_client::{MegaClient, Node};
 use crate::public_link::PublicLink;
 use crate::session_persistence::{self, DownloadSessionRecord};
@@ -219,7 +219,11 @@ impl App {
                         .session
                         .as_ref()
                         .map_or_else(HashSet::new, TransferSession::handles);
-                    match choose_files.update(msg, &session_handles) {
+                    match choose_files.update(
+                        msg,
+                        &session_handles,
+                        self.settings.config.download_dir(),
+                    ) {
                         ChooseFilesAction::None => Task::none(),
                         ChooseFilesAction::QueueDownloads(downloads) => {
                             if !downloads.is_empty()
@@ -635,6 +639,7 @@ fn session_record(download: &Download, source_url: String) -> DownloadSessionRec
     DownloadSessionRecord {
         source_url,
         node_handle: download.node.handle.clone(),
+        output_root: Some(download.output_root.clone()),
         destination_dir: download.file_path.clone(),
         file_name: Some(download.file_name.clone()),
         expected_size: download.node.size,
@@ -679,6 +684,14 @@ async fn fetch_source(mega: &MegaClient, url: &str) -> anyhow::Result<HashMap<St
 
 async fn restore_downloads(mega: MegaClient) -> Result<RestoredDownloads, String> {
     let records = session_persistence::load().map_err(|error| error.to_string())?;
+    restore_records(&mega, records).await
+}
+
+/// Rebuilds saved downloads from what MEGA lists now and what is on disk.
+async fn restore_records(
+    mega: &MegaClient,
+    records: Vec<DownloadSessionRecord>,
+) -> Result<RestoredDownloads, String> {
     let mut records_by_url: HashMap<String, Vec<DownloadSessionRecord>> = HashMap::new();
     for record in records {
         records_by_url
@@ -691,7 +704,7 @@ async fn restore_downloads(mega: MegaClient) -> Result<RestoredDownloads, String
     let mut retained_records = Vec::new();
     let mut errors = Vec::new();
     for (source_url, records) in records_by_url {
-        let nodes = match fetch_source(&mega, &source_url).await {
+        let nodes = match fetch_source(mega, &source_url).await {
             Ok(nodes) => nodes,
             Err(error) => {
                 errors.push(format!("Failed to restore {source_url}: {error}"));
@@ -718,7 +731,10 @@ async fn restore_downloads(mega: MegaClient) -> Result<RestoredDownloads, String
             if let Some(file_name) = record.file_name {
                 file = file.with_file_name(file_name);
             }
-            let download = Download::restore(&file)
+            let output_root = record
+                .output_root
+                .unwrap_or_else(|| DEFAULT_DOWNLOAD_DIR.into());
+            let download = Download::restore(&file, &output_root)
                 .await
                 .map_err(|error| format!("Failed to inspect {}: {error}", node.name))?;
             if let Some(download) = download {

@@ -148,7 +148,10 @@ pub(crate) fn damaged(contents: &[u8]) -> Vec<u8> {
 
 pub(crate) fn recording_download(folder: &Path, contents: &[u8]) -> Download {
     let node = file_node_with_contents("Rb3kQ1xT", "concert.wav", contents);
-    Download::new(&MegaFile::new(node, folder.to_path_buf()))
+    Download::new(
+        &MegaFile::new(node, folder.to_path_buf()),
+        Path::new("downloads"),
+    )
 }
 
 pub(super) fn encrypt_ctr_zero_key(payload: &[u8]) -> Vec<u8> {

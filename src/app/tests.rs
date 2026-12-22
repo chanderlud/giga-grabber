@@ -1,12 +1,16 @@
-use super::{App, Import, Message, Route, Settings, mega_builder, retain_download_records};
-use crate::app::screens::HomeMessage;
+use super::{
+    App, Import, Message, Route, Settings, mega_builder, restore_records, retain_download_records,
+};
 use crate::app::screens::choose_files::QueuedDownload;
 use crate::app::screens::home::Home;
 use crate::app::screens::home::tests::stopped_statuses;
+use crate::app::screens::import::ImportedFiles;
+use crate::app::screens::{ChooseFiles, ChooseFilesMessage, HomeMessage};
 use crate::config::Config;
-use crate::mega_client::tests::file_node;
+use crate::mega_client::tests::{file_node, file_node_with_contents};
 use crate::session_persistence::{self, DownloadSessionRecord};
 use crate::worker::tests::mega_server::{MegaServer, damaged, recording, recording_download};
+use crate::worker::tests::share_server::{ShareServer, link};
 use crate::{Download, MegaFile, RunnerMessage};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -75,10 +79,13 @@ async fn settings_apply_routes_an_active_download_retry_through_the_new_proxy() 
     let (mut app, _receiver) = test_app(config);
     app.route = Route::Settings;
     let temp = tempfile::tempdir()?;
-    let download = Download::new(&MegaFile::new(
-        file_node("A1b2C3", "concert.flac", 2_097_152),
-        temp.path().to_path_buf(),
-    ));
+    let download = Download::new(
+        &MegaFile::new(
+            file_node("A1b2C3", "concert.flac", 2_097_152),
+            temp.path().to_path_buf(),
+        ),
+        Path::new("downloads"),
+    );
     app.queue_downloads(vec![QueuedDownload {
         download,
         source_url: "https://mega.nz/file/A1b2C3#key".to_string(),
@@ -137,10 +144,13 @@ async fn accepted_downloads_keep_the_details_needed_to_restore_them() {
     std::fs::write(&blocker, b"").expect("write blocker");
     let folder = blocker.join("courses/rust");
     let queued = |handle: &str, share: &str| QueuedDownload {
-        download: Download::new(&MegaFile::new(
-            file_node(handle, "example-video.mkv", 2_097_152),
-            folder.clone(),
-        )),
+        download: Download::new(
+            &MegaFile::new(
+                file_node(handle, "example-video.mkv", 2_097_152),
+                folder.clone(),
+            ),
+            Path::new("downloads"),
+        ),
         source_url: format!("https://mega.nz/folder/{share}#trusted-key"),
     };
     let (mut app, _receiver) = test_app(Config::default());
@@ -301,6 +311,7 @@ fn failed_restore_records_survive_without_replacing_queued_records() {
         DownloadSessionRecord {
             source_url: "https://mega.nz/file/active#key".to_string(),
             node_handle: "active-handle".to_string(),
+            output_root: None,
             destination_dir: PathBuf::from("downloads/active"),
             file_name: None,
             expected_size: 4_096,
@@ -313,6 +324,7 @@ fn failed_restore_records_survive_without_replacing_queued_records() {
             DownloadSessionRecord {
                 source_url: "https://mega.nz/file/stale#key".to_string(),
                 node_handle: "active-handle".to_string(),
+                output_root: None,
                 destination_dir: PathBuf::from("downloads/stale"),
                 file_name: None,
                 expected_size: 4_096,
@@ -320,6 +332,7 @@ fn failed_restore_records_survive_without_replacing_queued_records() {
             DownloadSessionRecord {
                 source_url: "https://mega.nz/folder/retry#key".to_string(),
                 node_handle: "retry-handle".to_string(),
+                output_root: None,
                 destination_dir: PathBuf::from("downloads/retry"),
                 file_name: None,
                 expected_size: 8_192,
@@ -347,6 +360,7 @@ fn close_snapshot_selects_persisted_and_queued_records() {
         &[DownloadSessionRecord {
             source_url: "https://mega.nz/file/restore#key".to_string(),
             node_handle: "restore-handle".to_string(),
+            output_root: None,
             destination_dir: PathBuf::from("downloads/restore"),
             file_name: None,
             expected_size: 8_192,
@@ -358,6 +372,7 @@ fn close_snapshot_selects_persisted_and_queued_records() {
         DownloadSessionRecord {
             source_url: "https://mega.nz/file/queued#key".to_string(),
             node_handle: "queued-handle".to_string(),
+            output_root: None,
             destination_dir: PathBuf::from("downloads/queued"),
             file_name: None,
             expected_size: 4_096,
@@ -387,7 +402,7 @@ async fn accepted_restored_download_is_visible_with_seeded_progress() {
         file_node("restored-handle", "restored.bin", 1_024),
         PathBuf::from("saved"),
     );
-    let download = Download::new(&file);
+    let download = Download::new(&file, Path::new("downloads"));
     download.set_downloaded(256);
     download.pause();
     let (mut app, _receiver) = test_app(Config::default());
@@ -406,4 +421,89 @@ async fn accepted_restored_download_is_visible_with_seeded_progress() {
     assert!(visible.is_paused());
     assert_eq!(visible.downloaded.load(Ordering::Relaxed), 256);
     assert_eq!(visible.progress(), 0.25);
+}
+
+#[tokio::test]
+async fn changing_the_download_folder_only_affects_new_downloads() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let old_folder = temp.path().join("old");
+    let new_folder = temp.path().join("new");
+    let contents = recording();
+    let server = MegaServer::start(vec![contents.clone()], true).await;
+    let (mut app, mut receiver) = test_app(Config {
+        download_dir: Some(old_folder.clone()),
+        ..Config::default()
+    });
+    app.mega = server.client();
+    let queue_from_import = |app: &mut App, handle: &str, name: &str| {
+        let node = file_node_with_contents(handle, name, &contents);
+        app.choose_files = Some(ChooseFiles::new(vec![ImportedFiles {
+            files: vec![MegaFile::new(node, PathBuf::from("Live"))],
+            source_url: format!("https://mega.nz/file/{handle}#key"),
+        }]));
+        let _ = app.update(Message::ChooseFiles(ChooseFilesMessage::AddFiles));
+    };
+
+    queue_from_import(&mut app, "first", "first.wav");
+    app.settings.config.download_dir = Some(new_folder.clone());
+    queue_from_import(&mut app, "second", "second.wav");
+    let recorded = |app: &App, handle: &str| app.download_records[handle].output_root.clone();
+    assert_eq!(recorded(&app, "first"), Some(old_folder.clone()));
+    assert_eq!(recorded(&app, "second"), Some(new_folder.clone()));
+    run_until_drained(&mut app, &mut receiver).await;
+
+    for path in [
+        old_folder.join("Live/first.wav"),
+        new_folder.join("Live/second.wav"),
+    ] {
+        assert_eq!(std::fs::read(&path).expect("read download"), contents);
+    }
+    assert!(!old_folder.join("Live/second.wav").exists());
+}
+
+#[tokio::test]
+async fn saved_downloads_are_restored_in_the_folder_they_were_started_in() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let server = ShareServer::start(&[
+        ("root", "outside", "Live", None),
+        ("intro", "root", "intro.txt", Some("opening words")),
+        ("outro", "root", "outro.txt", Some("closing words")),
+    ])
+    .await;
+    std::fs::create_dir_all(temp.path().join("Live")).unwrap();
+    std::fs::write(temp.path().join("Live/intro.txt.partial"), "opening").unwrap();
+    let record = |handle: &str, output_root| DownloadSessionRecord {
+        source_url: link(""),
+        node_handle: handle.to_string(),
+        output_root,
+        destination_dir: PathBuf::from("Live"),
+        file_name: None,
+        expected_size: 13,
+    };
+
+    let restored = restore_records(
+        &server.client(),
+        vec![
+            record("intro", Some(temp.path().to_path_buf())),
+            // Written by 1.4.4, which only knew the default folder.
+            record("outro", None),
+        ],
+    )
+    .await
+    .expect("restore downloads");
+
+    assert!(restored.errors.is_empty(), "{:?}", restored.errors);
+    let download = |handle: &str| {
+        let mut downloads = restored.downloads.iter().map(|queued| &queued.download);
+        downloads
+            .find(|download| download.node.handle == handle)
+            .expect("restored download")
+    };
+    let intro = download("intro");
+    assert_eq!(intro.final_path(), temp.path().join("Live/intro.txt"));
+    assert_eq!(intro.downloaded.load(Ordering::Relaxed), 7);
+    assert_eq!(
+        download("outro").final_path(),
+        Path::new("downloads/Live/outro.txt")
+    );
 }

@@ -7,6 +7,7 @@ use crate::config::Config;
 use crate::mega_client::MegaClient;
 use crate::mega_client::tests::file_node_with_contents;
 use crate::worker::{Download, RunnerMessage, WorkerPool, spawn_workers};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -347,7 +348,10 @@ async fn test_real_mega_client_pause_during_send_and_stream_then_resume_and_comp
         "real-client-pause.bin",
         &expected_plain,
     );
-    let download = Download::new(&MegaFile::new(node, temp.path().to_path_buf()));
+    let download = Download::new(
+        &MegaFile::new(node, temp.path().to_path_buf()),
+        Path::new("downloads"),
+    );
     let (download_sender, download_receiver) = kanal::unbounded_async();
     let (message_sender, mut message_receiver) = channel(64);
     let cancel = CancellationToken::new();

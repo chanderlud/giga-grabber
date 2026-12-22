@@ -7,6 +7,7 @@ use crate::app::styles;
 use crate::config::{
     Config, GraphColors, GraphHeight, GraphPlacement, GraphStyle, GraphWindow, LayoutPreset,
     LayoutToggle, MAX_CONCURRENCY, MAX_MAX_WORKERS, MIN_CONCURRENCY, MIN_MAX_WORKERS,
+    prepare_download_dir,
 };
 use crate::input_files::{parse_proxy, read_proxies};
 use iced::alignment::{Horizontal, Vertical};
@@ -21,6 +22,7 @@ use std::borrow::Cow;
 use std::fs::File;
 use std::io::Read;
 use std::ops::RangeInclusive;
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// Caps the settings pane so rows don't stretch across very wide windows.
@@ -80,6 +82,8 @@ pub(crate) enum Message {
     ProxyModeChanged(ProxyMode),
     ProxyUrlChanged(String),
     AddProxies,
+    ChooseDownloadDir,
+    ResetDownloadDir,
     RemoveProxy(usize),
     RebuildMega,
     SectionSelected(Section),
@@ -282,6 +286,19 @@ impl Settings {
                     }
                 }
             }
+            Message::ChooseDownloadDir => {
+                match FileDialogBuilder::default().open_single_dir().show() {
+                    Ok(None) => Action::None,
+                    Ok(Some(folder)) => self.use_download_dir(folder),
+                    Err(error) => {
+                        Action::ShowError(format!("Failed to open the folder picker: {error}"))
+                    }
+                }
+            }
+            Message::ResetDownloadDir => {
+                self.config.download_dir = None;
+                Action::None
+            }
             Message::RemoveProxy(index) => {
                 self.config.proxies.remove(index);
                 self.rebuild_available = true;
@@ -301,6 +318,17 @@ impl Settings {
                 Action::None
             }
         }
+    }
+
+    fn use_download_dir(&mut self, folder: PathBuf) -> Action {
+        if let Err(error) = prepare_download_dir(&folder) {
+            return Action::ShowError(format!(
+                "Cannot save files in {}: {error}",
+                folder.display()
+            ));
+        }
+        self.config.download_dir = Some(folder);
+        Action::None
     }
 
     /// Adds every usable proxy from a list and names the lines that were skipped.
@@ -516,10 +544,48 @@ impl Settings {
                 ),
             );
 
-        Row::new()
+        // The default folder is relative, so show where files really go.
+        let folder = self.config.download_dir();
+        let shown_folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+        let downloads = Column::new()
+            .spacing(SETTING_SPACING)
+            .push(
+                text(shown_folder.display().to_string())
+                    .size(13)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .width(Length::Fill),
+            )
+            .push(
+                Row::new()
+                    .spacing(8)
+                    .push(
+                        button(text("Choose folder").align_x(Horizontal::Center))
+                            .width(Length::Fixed(120_f32))
+                            .style(styles::button::primary)
+                            .on_press(Message::ChooseDownloadDir),
+                    )
+                    .push(
+                        button(text("Use default").align_x(Horizontal::Center))
+                            .width(Length::Fixed(120_f32))
+                            .style(styles::button::warning)
+                            .on_press_maybe(
+                                self.config
+                                    .download_dir
+                                    .is_some()
+                                    .then_some(Message::ResetDownloadDir),
+                            ),
+                    ),
+            );
+
+        Column::new()
             .spacing(CARD_SPACING)
-            .push(card("Appearance", appearance))
-            .push(card("On startup", startup))
+            .push(
+                Row::new()
+                    .spacing(CARD_SPACING)
+                    .push(card("Appearance", appearance))
+                    .push(card("On startup", startup)),
+            )
+            .push(card("Download folder for new downloads", downloads))
             .into()
     }
 
@@ -903,6 +969,36 @@ mod tests {
             Action::ShowError(_)
         ));
         assert_eq!(settings.config.proxies.len(), 2);
+    }
+
+    #[test]
+    fn a_download_folder_is_checked_before_it_is_used() {
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let folder = temp.path().join("Music");
+        let blocked = temp.path().join("file.txt");
+        std::fs::write(&blocked, b"not a folder").expect("write file");
+        let mut settings = Settings::new(Config::default());
+
+        assert!(matches!(
+            settings.use_download_dir(folder.clone()),
+            Action::None
+        ));
+        assert_eq!(settings.config.download_dir(), folder);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+
+        // A folder that cannot be used leaves the current one in place.
+        let Action::ShowError(error) = settings.use_download_dir(blocked) else {
+            panic!("an unusable folder must be reported");
+        };
+        assert!(error.contains("file.txt"), "{error}");
+        assert_eq!(settings.config.download_dir(), folder);
+
+        settings.update(Message::ResetDownloadDir);
+        assert_eq!(
+            settings.config.download_dir(),
+            Config::default().download_dir()
+        );
+        assert!(!settings.rebuild_available);
     }
 
     #[test]

@@ -145,16 +145,19 @@ mod tests {
     use super::{HISTORY_CAPACITY, Metric, TransferMetrics};
     use crate::mega_client::tests::file_node;
     use crate::{Download, MegaFile};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
     const MB: u64 = 1_048_576;
 
     fn download(handle: &str, name: &str, size: u64) -> Download {
-        Download::new(&MegaFile::new(
-            file_node(handle, name, size),
-            PathBuf::from("Ubuntu ISOs/2026 — überarbeitet"),
-        ))
+        Download::new(
+            &MegaFile::new(
+                file_node(handle, name, size),
+                PathBuf::from("Ubuntu ISOs/2026 — überarbeitet"),
+            ),
+            Path::new("downloads"),
+        )
     }
 
     #[test]

@@ -79,3 +79,14 @@ fn a_missing_or_empty_input_file_is_an_error() {
     assert_eq!(empty.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&empty.stderr).contains("No links found in standard input"));
 }
+
+#[test]
+fn the_output_folder_is_not_created_when_nothing_can_be_downloaded() {
+    let folder = tempfile::tempdir().expect("output parent");
+    let output_folder = folder.path().join("music");
+
+    let output = giga_grabber(&["-o", output_folder.to_str().unwrap(), "not a link"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!output_folder.exists());
+}

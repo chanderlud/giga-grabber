@@ -8,6 +8,7 @@ use crate::worker::tests::fake_driver::{DriverAction, FakeDriver};
 use crate::worker::tests::{make_download, next_message, wait_for_driver_calls};
 use crate::worker::{Download, RunnerMessage, TransferOutcome};
 use std::collections::VecDeque;
+use std::path::Path;
 use std::time::Duration;
 use tempfile::TempDir;
 use tokio::sync::mpsc::{Receiver, channel};
@@ -121,7 +122,7 @@ async fn cancelling_a_restored_paused_download_ends_the_session() {
         file_node("f7Kd02Qa", "interview.wav", 2_097_152),
         temp.path().to_path_buf(),
     );
-    let download = Download::restore(&file)
+    let download = Download::restore(&file, Path::new("downloads"))
         .await
         .expect("inspect restored download")
         .expect("final file must not exist");
