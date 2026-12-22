@@ -38,7 +38,8 @@ pub(crate) struct Download {
     pub(crate) file_path: PathBuf,
     pub(crate) file_name: String,
     pub(crate) downloaded: Arc<AtomicUsize>,
-    start: Arc<RwLock<Option<Instant>>>,
+    /// When the current transfer began and how much of the file was there already.
+    start: Arc<RwLock<Option<(Instant, usize)>>>,
     pub(crate) stop: CancellationToken,
     pause_state: Arc<watch::Sender<PauseState>>,
     retries: Arc<AtomicU32>,
@@ -149,8 +150,14 @@ impl Download {
 }
 
 impl Download {
-    pub(crate) async fn start(&self) {
-        self.start.write().await.replace(Instant::now());
+    /// Marks the beginning of a transfer that continues after `completed` bytes.
+    pub(crate) async fn start(&self, completed: u64) {
+        self.set_downloaded(completed);
+        let completed = self.downloaded.load(Ordering::Relaxed);
+        self.start
+            .write()
+            .await
+            .replace((Instant::now(), completed));
     }
 
     pub(crate) async fn record_failure(&self, reason: String) {
@@ -175,12 +182,17 @@ impl Download {
             return 0_f32;
         }
 
-        if let Some(start) = self.start.blocking_read().as_ref() {
+        if let Some((start, completed)) = *self.start.blocking_read() {
             let elapsed = start.elapsed().as_secs_f32();
             if elapsed <= 0.0 {
                 return 0_f32;
             }
-            (self.downloaded.load(Ordering::Relaxed) as f32 / elapsed) / 1_048_576.0
+            // Bytes from earlier transfers say nothing about the current speed.
+            let transferred = self
+                .downloaded
+                .load(Ordering::Relaxed)
+                .saturating_sub(completed);
+            (transferred as f32 / elapsed) / 1_048_576.0
         } else {
             0_f32
         }
@@ -517,8 +529,6 @@ async fn worker<D: DownloadDriver>(
                     continue;
                 }
 
-                // mark the download as started
-                download.start().await;
                 // alert the UI of the change
                 let (message_sender, session_id) = &runner;
                 message_sender

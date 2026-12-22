@@ -6,7 +6,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SESSION_PATH: &str = "download-session.json";
+/// Relative to the directory the app was started in.
+pub(crate) const SESSION_PATH: &str = "download-session.json";
 const FORMAT_VERSION: u32 = 1;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -58,6 +59,18 @@ pub(crate) struct DownloadSessionRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) file_name: Option<String>,
     pub(crate) expected_size: u64,
+    /// Set when the download ended and waits for the user to retry or dismiss it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) stopped: Option<StopReason>,
+}
+
+/// Why a download ended without a usable file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StopReason {
+    Failed(String),
+    /// Holds the path of the data that does not match MEGA's checksum.
+    Unverified(PathBuf),
 }
 
 impl DownloadSessionRecord {
@@ -83,16 +96,13 @@ struct SessionFileRef<'a> {
     records: &'a [DownloadSessionRecord],
 }
 
-pub(crate) fn load() -> Result<Vec<DownloadSessionRecord>> {
-    load_from(Path::new(SESSION_PATH))
-}
-
-pub(crate) fn save(records: &[DownloadSessionRecord]) -> Result<()> {
-    save_to(Path::new(SESSION_PATH), records)
-}
-
-pub(crate) fn remove() -> Result<()> {
-    remove_from(Path::new(SESSION_PATH))
+/// Replaces the saved session, or removes the file when nothing is left to save.
+pub(crate) fn store(path: &Path, records: &[DownloadSessionRecord]) -> Result<()> {
+    if records.is_empty() {
+        remove_from(path)
+    } else {
+        save_to(path, records)
+    }
 }
 
 pub(crate) fn load_from(path: &Path) -> Result<Vec<DownloadSessionRecord>> {
@@ -232,7 +242,7 @@ fn replace_file(temporary_path: &Path, path: &Path) -> io::Result<()> {
     }
 }
 
-fn remove_from(path: &Path) -> Result<()> {
+pub(crate) fn remove_from(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -281,6 +291,7 @@ mod tests {
             destination_dir: PathBuf::from("downloads/2026"),
             file_name: Some("report (1).pdf".to_string()),
             expected_size: 42,
+            stopped: Some(StopReason::Failed("connection reset".to_string())),
         }
     }
 
@@ -296,6 +307,7 @@ mod tests {
 
         let expected = DownloadSessionRecord {
             output_root: None,
+            stopped: None,
             file_name: None,
             ..record()
         };

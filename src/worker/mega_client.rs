@@ -180,7 +180,7 @@ impl MegaClient {
                 0,
             )
         };
-        download.set_downloaded(durable_len);
+        download.start(durable_len).await;
 
         // fetch the download response, handling pausing
         let mut req = self.http.get(&download_url);
@@ -214,7 +214,7 @@ impl MegaClient {
             file.seek(SeekFrom::Start(0)).await?;
             resume_from = 0;
             durable_len = 0;
-            download.set_downloaded(0);
+            download.start(0).await;
         }
 
         let mut stream = resp.bytes_stream();

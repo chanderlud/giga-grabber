@@ -34,13 +34,15 @@ pub(crate) enum Message {
     ResumeDownloads,
     ResumeDownload(String),
     RetryDownload(String),
+    RetryDownloads,
     DismissDownload(String),
 }
 
 pub(crate) enum Action {
     None,
     StopWorkers,
-    Retry(Box<QueuedDownload>),
+    Retry(Vec<QueuedDownload>),
+    Dismissed(String),
 }
 
 impl Home {
@@ -138,17 +140,23 @@ impl Home {
                 }
                 Action::None
             }
-            // The row stays until the session accepts the download again.
-            Message::RetryDownload(id) => self
-                .stopped_downloads
-                .iter()
-                .find(|stopped| stopped.queued.download.node.handle == id)
-                .map_or(Action::None, |stopped| {
-                    Action::Retry(Box::new(stopped.queued.clone()))
-                }),
+            // Rows stay until the session accepts their downloads again.
+            Message::RetryDownload(id) => Action::Retry(
+                self.stopped_downloads
+                    .iter()
+                    .filter(|stopped| stopped.queued.download.node.handle == id)
+                    .map(|stopped| stopped.queued.clone())
+                    .collect(),
+            ),
+            Message::RetryDownloads => Action::Retry(
+                self.stopped_downloads
+                    .iter()
+                    .map(|stopped| stopped.queued.clone())
+                    .collect(),
+            ),
             Message::DismissDownload(id) => {
                 self.remove_stopped_download(&id);
-                Action::None
+                Action::Dismissed(id)
             }
         }
     }
@@ -251,7 +259,7 @@ impl Home {
     /// The bar under the download list. Returns None when every part of it is
     /// hidden or there is nothing to control.
     fn footer(&self, layout: &DownloadsLayout) -> Option<Element<'_, Message>> {
-        if self.active_downloads.is_empty() {
+        if self.active_downloads.is_empty() && self.stopped_downloads.is_empty() {
             return None;
         }
 
@@ -267,7 +275,7 @@ impl Home {
             .padding(8)
             .height(Length::Fixed(45_f32));
 
-        if layout.show_bulk_controls {
+        if layout.show_bulk_controls && self.has_active_downloads() {
             footer = footer
                 .push(
                     if matches!(self.bulk_control_message(), Message::ResumeDownloads) {
@@ -285,6 +293,14 @@ impl Home {
                         .on_press(Message::CancelDownloads)
                         .style(styles::button::warning),
                 );
+        }
+
+        if layout.show_bulk_controls && !self.stopped_downloads.is_empty() {
+            footer = footer.push(
+                button(" Retry All ")
+                    .on_press(Message::RetryDownloads)
+                    .style(styles::button::primary),
+            );
         }
 
         if layout.show_data_used {

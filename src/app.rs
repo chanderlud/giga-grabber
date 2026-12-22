@@ -6,7 +6,7 @@ use crate::app::screens::*;
 use crate::config::{Config, DEFAULT_DOWNLOAD_DIR};
 use crate::mega_client::{MegaClient, Node};
 use crate::public_link::PublicLink;
-use crate::session_persistence::{self, DownloadSessionRecord};
+use crate::session_persistence::{self, DownloadSessionRecord, SESSION_PATH, StopReason};
 use crate::update_check::{self, ReleaseInfo, UpdateCheckError, UpdateStatus};
 use crate::worker::mega_client::mega_builder;
 use crate::{
@@ -17,7 +17,7 @@ use iced::time::every;
 use iced::widget::{Row, container, text};
 use iced::{Element, Font, Length, Subscription, Task, Theme, window};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 use tokio::sync::mpsc::Sender as TokioSender;
@@ -45,7 +45,11 @@ pub(crate) struct App {
     file_handles: HashSet<String>,
     download_records: HashMap<String, DownloadSessionRecord>,
     persist_download_sessions: bool,
+    session_file: PathBuf,
     restore_started: bool,
+    /// Saved downloads are still being loaded, or could not be loaded. The
+    /// session file holds the only copy of them.
+    restore_pending: bool,
     close_pending: bool,
     route: Route,
     error_modal: Option<String>,
@@ -55,6 +59,7 @@ pub(crate) struct App {
 #[derive(Debug, Clone)]
 pub(crate) struct RestoredDownloads {
     downloads: Vec<QueuedDownload>,
+    stopped: Vec<(QueuedDownload, StopReason)>,
     retained_records: Vec<DownloadSessionRecord>,
     errors: Vec<String>,
 }
@@ -65,7 +70,7 @@ impl App {
         let (mut config, mut error_modal) = Config::new();
         let persist_download_sessions = config.persist_download_sessions;
         if !config.persist_download_sessions
-            && let Err(error) = session_persistence::remove()
+            && let Err(error) = session_persistence::remove_from(Path::new(SESSION_PATH))
         {
             error_modal.get_or_insert_with(|| {
                 format!("Failed to remove disabled download session: {error}")
@@ -94,7 +99,9 @@ impl App {
             file_handles: HashSet::new(),
             download_records: HashMap::new(),
             persist_download_sessions,
+            session_file: PathBuf::from(SESSION_PATH),
             restore_started: false,
+            restore_pending: false,
             close_pending: false,
             route: Route::Home,
             error_modal,
@@ -152,22 +159,28 @@ impl App {
             Message::Home(msg) => match self.home.update(msg) {
                 HomeAction::None => Task::none(),
                 HomeAction::StopWorkers => {
-                    self.remove_persisted_session();
-                    self.download_records.clear();
                     if let Some(session) = &mut self.session {
                         session.abort_background();
                     }
                     self.session = None;
+                    self.keep_stopped_records();
                     Task::none()
                 }
-                HomeAction::Retry(queued) => {
-                    let retry = QueuedDownload {
-                        download: queued.download.retry(),
-                        source_url: queued.source_url,
-                    };
-                    if let Err(error) = self.queue_downloads(vec![retry]) {
+                HomeAction::Retry(stopped) => {
+                    let retries = stopped
+                        .into_iter()
+                        .map(|queued| QueuedDownload {
+                            download: queued.download.retry(),
+                            source_url: queued.source_url,
+                        })
+                        .collect();
+                    if let Err(error) = self.queue_downloads(retries) {
                         self.error_modal = Some(error);
                     }
+                    Task::none()
+                }
+                HomeAction::Dismissed(handle) => {
+                    self.download_records.remove(&handle);
                     Task::none()
                 }
             },
@@ -255,36 +268,41 @@ impl App {
                 self.runner_sender = Some(sender);
                 if self.persist_download_sessions && !self.restore_started {
                     self.restore_started = true;
-                    let mega = self.mega.clone();
-                    Task::perform(restore_downloads(mega), Message::RestoreFinished)
+                    self.restore_pending = true;
+                    Task::perform(
+                        restore_downloads(self.mega.clone(), self.session_file.clone()),
+                        Message::RestoreFinished,
+                    )
                 } else {
                     Task::none()
                 }
             }
             Message::RestoreFinished(result) => match result {
-                Ok(restored) if restored.downloads.is_empty() => {
+                Ok(restored) => {
+                    self.restore_pending = false;
                     self.retain_download_records(restored.retained_records);
-                    if restored.errors.is_empty() {
-                        self.remove_persisted_session();
-                    } else {
+                    for (queued, reason) in restored.stopped {
+                        // The user may have queued the file again in the meantime.
+                        let handle = &queued.download.node.handle;
+                        if !self.download_records.contains_key(handle) {
+                            self.add_stopped_download(queued, reason);
+                        }
+                    }
+                    if !restored.errors.is_empty() {
                         self.home.add_error(restored.errors.join("\n"));
                     }
-                    Task::none()
-                }
-                Ok(restored) => {
-                    self.retain_download_records(restored.retained_records);
-                    match self.queue_downloads(restored.downloads) {
-                        Ok(accepted) => {
-                            for download in accepted {
-                                self.home.add_active_download(download);
+                    if !restored.downloads.is_empty() {
+                        match self.queue_downloads(restored.downloads) {
+                            Ok(accepted) => {
+                                for download in accepted {
+                                    self.home.add_active_download(download);
+                                }
                             }
-                            if !restored.errors.is_empty() {
-                                self.home.add_error(restored.errors.join("\n"));
+                            Err(error) => {
+                                self.restore_pending = true;
+                                self.error_modal =
+                                    Some(format!("Failed to restore downloads: {error}"));
                             }
-                        }
-                        Err(error) => {
-                            self.error_modal =
-                                Some(format!("Failed to restore downloads: {error}"));
                         }
                     }
                     Task::none()
@@ -303,10 +321,7 @@ impl App {
                     return self.close_window();
                 }
 
-                let records = match snapshot_records(
-                    Path::new("download-session.json"),
-                    &self.download_records,
-                ) {
+                let records = match self.records_to_save() {
                     Ok(records) => records,
                     Err(error) => {
                         self.close_pending = false;
@@ -315,14 +330,11 @@ impl App {
                         return Task::none();
                     }
                 };
+                let session_file = self.session_file.clone();
                 Task::perform(
                     async move {
-                        if records.is_empty() {
-                            session_persistence::remove()
-                        } else {
-                            session_persistence::save(&records)
-                        }
-                        .map_err(|error| error.to_string())
+                        session_persistence::store(&session_file, &records)
+                            .map_err(|error| error.to_string())
                     },
                     Message::CloseSnapshotFinished,
                 )
@@ -516,6 +528,7 @@ impl App {
 
     fn handle_runner_message(&mut self, message: RunnerMessage) {
         let mut drained = false;
+        let mut stopped = Vec::new();
 
         if let Some(session) = &mut self.session {
             for event in session.handle_runner_message(message) {
@@ -527,12 +540,12 @@ impl App {
                         let handle = &download.node.handle;
                         self.home.remove_active_download(handle);
                         let record = self.download_records.remove(handle);
-                        if let (Some(record), Some(status)) = (record, stopped_status(outcome)) {
+                        if let (Some(record), Some(reason)) = (record, stop_reason(outcome)) {
                             let queued = QueuedDownload {
                                 download: *download,
                                 source_url: record.source_url,
                             };
-                            self.home.add_stopped_download(queued, status);
+                            stopped.push((queued, reason));
                         }
                     }
                     SessionEvent::Error(error) => {
@@ -550,18 +563,52 @@ impl App {
             }
         }
 
+        for (queued, reason) in stopped {
+            self.add_stopped_download(queued, reason);
+        }
         if drained {
-            self.download_records.clear();
-            // Without saved sessions the file was already removed at startup or on save.
-            if self.persist_download_sessions {
-                self.remove_persisted_session();
-            }
             self.home.reset_metrics();
             if let Some(session) = &mut self.session {
                 session.finish_background();
             }
             self.session = None;
+            self.keep_stopped_records();
         }
+    }
+
+    /// Lists a download that ended without a usable file until the user
+    /// retries or dismisses it.
+    fn add_stopped_download(&mut self, queued: QueuedDownload, reason: StopReason) {
+        let mut record = session_record(&queued.download, queued.source_url.clone());
+        self.home.add_stopped_download(queued, describe(&reason));
+        record.stopped = Some(reason);
+        self.download_records
+            .insert(record.node_handle.clone(), record);
+    }
+
+    /// Forgets everything but the stopped downloads once no session is left,
+    /// and saves them so they are still listed after a restart.
+    fn keep_stopped_records(&mut self) {
+        self.download_records
+            .retain(|_, record| record.stopped.is_some());
+        if !self.persist_download_sessions || self.restore_pending {
+            return;
+        }
+        let records: Vec<_> = self.download_records.values().cloned().collect();
+        if let Err(error) = session_persistence::store(&self.session_file, &records) {
+            self.error_modal = Some(format!("Failed to save download session: {error}"));
+        }
+    }
+
+    fn records_to_save(&self) -> Result<Vec<DownloadSessionRecord>, session_persistence::Error> {
+        let mut records = self.download_records.clone();
+        if self.restore_pending {
+            merge_download_records(
+                &mut records,
+                session_persistence::load_from(&self.session_file)?,
+            );
+        }
+        Ok(records.into_values().collect())
     }
 
     /// Adds downloads to the active session, starting one when needed, and
@@ -606,7 +653,7 @@ impl App {
     }
 
     fn remove_persisted_session(&mut self) {
-        if let Err(error) = session_persistence::remove() {
+        if let Err(error) = session_persistence::remove_from(&self.session_file) {
             self.error_modal = Some(format!("Failed to remove download session: {error}"));
         }
     }
@@ -620,18 +667,24 @@ impl App {
     }
 }
 
-/// Describes a download that needs the user's attention. Returns None when
-/// there is nothing left to do.
-fn stopped_status(outcome: TransferOutcome) -> Option<String> {
+/// Returns None when a download left nothing for the user to do.
+fn stop_reason(outcome: TransferOutcome) -> Option<StopReason> {
     match outcome {
         TransferOutcome::Completed | TransferOutcome::Cancelled => None,
-        TransferOutcome::Failed(reason) => Some(format!("Failed: {reason}")),
+        TransferOutcome::Failed(reason) => Some(StopReason::Failed(reason)),
+        TransferOutcome::Unverified(path) => Some(StopReason::Unverified(path)),
+    }
+}
+
+fn describe(reason: &StopReason) -> String {
+    match reason {
+        StopReason::Failed(reason) => format!("Failed: {reason}"),
         // The name comes first because a long status is cut off at the end.
-        TransferOutcome::Unverified(path) => Some(format!(
+        StopReason::Unverified(path) => format!(
             "Checksum mismatch. Saved as {} in {}",
             path.file_name().unwrap_or_default().display(),
             path.parent().unwrap_or(Path::new("")).display()
-        )),
+        ),
     }
 }
 
@@ -643,6 +696,7 @@ fn session_record(download: &Download, source_url: String) -> DownloadSessionRec
         destination_dir: download.file_path.clone(),
         file_name: Some(download.file_name.clone()),
         expected_size: download.node.size,
+        stopped: None,
     }
 }
 
@@ -666,24 +720,16 @@ fn merge_download_records(
     }
 }
 
-fn snapshot_records(
-    path: &Path,
-    download_records: &HashMap<String, DownloadSessionRecord>,
-) -> Result<Vec<DownloadSessionRecord>, session_persistence::Error> {
-    let mut records = session_persistence::load_from(path)?
-        .into_iter()
-        .map(|record| (record.node_handle.clone(), record))
-        .collect();
-    merge_download_records(&mut records, download_records.values().cloned());
-    Ok(records.into_values().collect())
-}
-
 async fn fetch_source(mega: &MegaClient, url: &str) -> anyhow::Result<HashMap<String, Node>> {
     mega.fetch_public_nodes(&PublicLink::parse(url)?).await
 }
 
-async fn restore_downloads(mega: MegaClient) -> Result<RestoredDownloads, String> {
-    let records = session_persistence::load().map_err(|error| error.to_string())?;
+async fn restore_downloads(
+    mega: MegaClient,
+    session_file: PathBuf,
+) -> Result<RestoredDownloads, String> {
+    let records =
+        session_persistence::load_from(&session_file).map_err(|error| error.to_string())?;
     restore_records(&mega, records).await
 }
 
@@ -701,6 +747,7 @@ async fn restore_records(
     }
 
     let mut downloads = Vec::new();
+    let mut stopped = Vec::new();
     let mut retained_records = Vec::new();
     let mut errors = Vec::new();
     for (source_url, records) in records_by_url {
@@ -737,16 +784,23 @@ async fn restore_records(
             let download = Download::restore(&file, &output_root)
                 .await
                 .map_err(|error| format!("Failed to inspect {}: {error}", node.name))?;
-            if let Some(download) = download {
-                downloads.push(QueuedDownload {
-                    download,
-                    source_url: record.source_url,
-                });
+            // The final file exists, so there is nothing left to download.
+            let Some(download) = download else {
+                continue;
+            };
+            let queued = QueuedDownload {
+                download,
+                source_url: record.source_url,
+            };
+            match record.stopped {
+                Some(reason) => stopped.push((queued, reason)),
+                None => downloads.push(queued),
             }
         }
     }
     Ok(RestoredDownloads {
         downloads,
+        stopped,
         retained_records,
         errors,
     })

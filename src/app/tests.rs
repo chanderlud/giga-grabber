@@ -1,5 +1,6 @@
 use super::{
-    App, Import, Message, Route, Settings, mega_builder, restore_records, retain_download_records,
+    App, Import, Message, Route, Settings, mega_builder, restore_downloads, restore_records,
+    retain_download_records,
 };
 use crate::app::screens::choose_files::QueuedDownload;
 use crate::app::screens::home::Home;
@@ -8,7 +9,7 @@ use crate::app::screens::import::ImportedFiles;
 use crate::app::screens::{ChooseFiles, ChooseFilesMessage, HomeMessage};
 use crate::config::Config;
 use crate::mega_client::tests::{file_node, file_node_with_contents};
-use crate::session_persistence::{self, DownloadSessionRecord};
+use crate::session_persistence::{self, DownloadSessionRecord, SESSION_PATH, StopReason};
 use crate::worker::tests::mega_server::{MegaServer, damaged, recording, recording_download};
 use crate::worker::tests::share_server::{ShareServer, link};
 use crate::{Download, MegaFile, RunnerMessage};
@@ -32,7 +33,9 @@ fn test_app(config: Config) -> (App, Receiver<RunnerMessage>) {
         file_handles: HashSet::new(),
         download_records: HashMap::new(),
         persist_download_sessions: false,
+        session_file: PathBuf::from(SESSION_PATH),
         restore_started: false,
+        restore_pending: false,
         close_pending: false,
         route: Route::Home,
         error_modal: None,
@@ -315,6 +318,7 @@ fn failed_restore_records_survive_without_replacing_queued_records() {
             destination_dir: PathBuf::from("downloads/active"),
             file_name: None,
             expected_size: 4_096,
+            stopped: None,
         },
     )]);
 
@@ -328,6 +332,7 @@ fn failed_restore_records_survive_without_replacing_queued_records() {
                 destination_dir: PathBuf::from("downloads/stale"),
                 file_name: None,
                 expected_size: 4_096,
+                stopped: None,
             },
             DownloadSessionRecord {
                 source_url: "https://mega.nz/folder/retry#key".to_string(),
@@ -336,6 +341,7 @@ fn failed_restore_records_survive_without_replacing_queued_records() {
                 destination_dir: PathBuf::from("downloads/retry"),
                 file_name: None,
                 expected_size: 8_192,
+                stopped: None,
             },
         ],
     );
@@ -352,46 +358,34 @@ fn failed_restore_records_survive_without_replacing_queued_records() {
 }
 
 #[test]
-fn close_snapshot_selects_persisted_and_queued_records() {
+fn closing_keeps_saved_downloads_only_while_they_are_still_being_restored() {
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let path = temp.path().join("download-session.json");
-    session_persistence::save_to(
-        &path,
-        &[DownloadSessionRecord {
-            source_url: "https://mega.nz/file/restore#key".to_string(),
-            node_handle: "restore-handle".to_string(),
-            output_root: None,
-            destination_dir: PathBuf::from("downloads/restore"),
-            file_name: None,
-            expected_size: 8_192,
-        }],
-    )
-    .expect("save persisted restore record");
-    let records = HashMap::from([(
-        "queued-handle".to_string(),
-        DownloadSessionRecord {
-            source_url: "https://mega.nz/file/queued#key".to_string(),
-            node_handle: "queued-handle".to_string(),
-            output_root: None,
-            destination_dir: PathBuf::from("downloads/queued"),
-            file_name: None,
-            expected_size: 4_096,
-        },
-    )]);
+    let record = |handle: &str| DownloadSessionRecord {
+        source_url: format!("https://mega.nz/file/{handle}#key"),
+        node_handle: handle.to_string(),
+        output_root: None,
+        destination_dir: PathBuf::from("Live"),
+        file_name: None,
+        expected_size: 8_192,
+        stopped: None,
+    };
+    let (mut app, _receiver) = test_app(Config::default());
+    app.session_file = temp.path().join("download-session.json");
+    session_persistence::store(&app.session_file, &[record("saved")]).expect("save session");
+    app.download_records
+        .insert("queued".to_string(), record("queued"));
+    let handles = |app: &App| {
+        let records = app.records_to_save().expect("select records");
+        let mut handles: Vec<_> = records.into_iter().map(|r| r.node_handle).collect();
+        handles.sort();
+        handles
+    };
 
-    let selected =
-        super::snapshot_records(Path::new(&path), &records).expect("select close snapshot records");
-    let selected: HashMap<_, _> = selected
-        .into_iter()
-        .map(|record| (record.node_handle.clone(), record))
-        .collect();
-
-    assert_eq!(selected.len(), 2);
-    assert_eq!(selected["restore-handle"].expected_size, 8_192);
-    assert_eq!(
-        selected["queued-handle"].source_url,
-        "https://mega.nz/file/queued#key"
-    );
+    app.restore_pending = true;
+    assert_eq!(handles(&app), ["queued", "saved"]);
+    // Afterwards the app knows every download, so cancelled ones stay gone.
+    app.restore_pending = false;
+    assert_eq!(handles(&app), ["queued"]);
 }
 
 #[tokio::test]
@@ -412,6 +406,7 @@ async fn accepted_restored_download_is_visible_with_seeded_progress() {
             download,
             source_url: "https://mega.nz/file/restored#key".to_string(),
         }],
+        stopped: Vec::new(),
         retained_records: Vec::new(),
         errors: Vec::new(),
     })));
@@ -479,6 +474,7 @@ async fn saved_downloads_are_restored_in_the_folder_they_were_started_in() {
         destination_dir: PathBuf::from("Live"),
         file_name: None,
         expected_size: 13,
+        stopped: None,
     };
 
     let restored = restore_records(
@@ -506,4 +502,115 @@ async fn saved_downloads_are_restored_in_the_folder_they_were_started_in() {
         download("outro").final_path(),
         Path::new("downloads/Live/outro.txt")
     );
+}
+
+#[tokio::test]
+async fn failed_downloads_are_saved_when_a_session_ends() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let contents = recording();
+    let server = MegaServer::start(vec![damaged(&contents)], true).await;
+    let (mut app, mut receiver) = test_app(immediate_failure());
+    app.mega = server.client();
+    app.persist_download_sessions = true;
+    app.session_file = temp.path().join("download-session.json");
+    let output = temp.path().join("music");
+
+    app.queue_downloads(vec![QueuedDownload {
+        download: recording_download(&output, &contents),
+        source_url: "https://mega.nz/file/Rb3kQ1xT#key".to_string(),
+    }])
+    .expect("queue download");
+    run_until_drained(&mut app, &mut receiver).await;
+
+    let saved = session_persistence::load_from(&app.session_file).expect("load session");
+    let [record] = saved.as_slice() else {
+        panic!("expected one record, got {saved:?}");
+    };
+    assert_eq!(record.source_url, "https://mega.nz/file/Rb3kQ1xT#key");
+    let unverified = output.join("concert.wav.unverified");
+    assert_eq!(record.stopped, Some(StopReason::Unverified(unverified)));
+
+    let _ = app.update(Message::Home(HomeMessage::DismissDownload(
+        "Rb3kQ1xT".to_string(),
+    )));
+    assert!(app.records_to_save().expect("select records").is_empty());
+}
+
+#[tokio::test]
+async fn stopped_downloads_return_after_a_restart_and_can_all_be_retried() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let server = ShareServer::start(&[
+        ("root", "outside", "Live", None),
+        ("failed", "root", "failed.txt", Some("first set")),
+        ("damaged", "root", "damaged.txt", Some("encore")),
+        ("paused", "root", "paused.txt", Some("interview")),
+        ("finished", "root", "finished.txt", Some("credits")),
+    ])
+    .await;
+    let output = temp.path().join("music");
+    std::fs::create_dir_all(output.join("Live")).unwrap();
+    std::fs::write(output.join("Live/finished.txt"), "credits").unwrap();
+    let record = |handle: &str, size, stopped| DownloadSessionRecord {
+        source_url: link(""),
+        node_handle: handle.to_string(),
+        output_root: Some(output.clone()),
+        destination_dir: PathBuf::from("Live"),
+        file_name: None,
+        expected_size: size,
+        stopped,
+    };
+    let (mut app, mut receiver) = test_app(Config::default());
+    app.mega = server.client();
+    app.persist_download_sessions = true;
+    app.session_file = temp.path().join("download-session.json");
+    // The unverified copy itself has been deleted since the last run.
+    let missing_copy = output.join("Live/damaged.txt.unverified");
+    session_persistence::store(
+        &app.session_file,
+        &[
+            record(
+                "failed",
+                9,
+                Some(StopReason::Failed("connection reset".to_string())),
+            ),
+            record("damaged", 6, Some(StopReason::Unverified(missing_copy))),
+            record("paused", 9, None),
+            record(
+                "finished",
+                7,
+                Some(StopReason::Failed("timed out".to_string())),
+            ),
+        ],
+    )
+    .expect("save session");
+
+    let restored = restore_downloads(server.client(), app.session_file.clone()).await;
+    let _ = app.update(Message::RestoreFinished(restored));
+
+    let mut statuses = stopped_statuses(&app.home);
+    statuses.sort();
+    assert_eq!(statuses.len(), 2, "{statuses:?}");
+    assert!(
+        statuses[0]
+            .1
+            .starts_with("Checksum mismatch. Saved as damaged.txt.unverified")
+    );
+    assert_eq!(statuses[1], ("failed.txt", "Failed: connection reset"));
+    assert!(app.home.active_downloads()["paused"].is_paused());
+    assert_eq!(app.records_to_save().expect("select records").len(), 3);
+
+    let _ = app.update(Message::Home(HomeMessage::RetryDownloads));
+    assert!(stopped_statuses(&app.home).is_empty());
+    let _ = app.update(Message::Home(HomeMessage::ResumeDownloads));
+    run_until_drained(&mut app, &mut receiver).await;
+
+    for (name, contents) in [
+        ("failed.txt", "first set"),
+        ("damaged.txt", "encore"),
+        ("paused.txt", "interview"),
+    ] {
+        let saved = std::fs::read_to_string(output.join("Live").join(name));
+        assert_eq!(saved.expect(name), contents);
+    }
+    assert!(!app.session_file.exists(), "nothing is left to save");
 }
