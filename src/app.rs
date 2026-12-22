@@ -4,7 +4,6 @@ use crate::app::screens::choose_files::QueuedDownload;
 use crate::app::screens::import::ImportedFiles;
 use crate::app::screens::*;
 use crate::config::Config;
-use crate::local_name::is_contained;
 use crate::mega_client::MegaClient;
 use crate::session_persistence::{self, DownloadSessionRecord};
 use crate::update_check::{self, ReleaseInfo, UpdateCheckError, UpdateStatus};
@@ -210,43 +209,11 @@ impl App {
                     match choose_files.update(msg, &session_handles) {
                         ChooseFilesAction::None => Task::none(),
                         ChooseFilesAction::QueueDownloads(downloads) => {
-                            let Some(runner_sender) = self.runner_sender.clone() else {
-                                self.error_modal =
-                                    Some("Download runner is not ready yet".to_string());
+                            if !downloads.is_empty()
+                                && let Err(error) = self.queue_downloads(downloads)
+                            {
+                                self.error_modal = Some(error);
                                 return Task::none();
-                            };
-
-                            if downloads.is_empty() {
-                                self.route = Route::Home;
-                                self.choose_files = None;
-                                return Task::perform(async {}, |_| Message::ClearFiles);
-                            }
-
-                            if self.session.is_none() {
-                                let mut session = TransferSession::new(
-                                    self.mega.clone(),
-                                    self.settings.config.clone(),
-                                );
-                                session.set_runner_sender(runner_sender.clone());
-                                self.session = Some(session);
-                            }
-
-                            if let Some(session) = &mut self.session {
-                                session.set_runner_sender(runner_sender);
-                                let existing_handles = session.handles();
-                                if let Err(error) = session.add_downloads(
-                                    downloads.iter().map(|queued| queued.download.clone()),
-                                ) {
-                                    self.error_modal =
-                                        Some(format!("Failed to queue downloads: {error}"));
-                                    return Task::none();
-                                }
-                                let accepted_handles = session.handles();
-                                self.record_accepted_downloads(
-                                    &downloads,
-                                    &existing_handles,
-                                    &accepted_handles,
-                                );
                             }
 
                             // Navigate to home
@@ -288,41 +255,12 @@ impl App {
                     Task::none()
                 }
                 Ok(restored) => {
-                    let Some(runner_sender) = self.runner_sender.clone() else {
-                        self.error_modal = Some("Download runner is not ready yet".to_string());
-                        return Task::none();
-                    };
-
                     self.retain_download_records(restored.retained_records);
-                    if self.session.is_none() {
-                        self.session = Some(TransferSession::new(
-                            self.mega.clone(),
-                            self.settings.config.clone(),
-                        ));
-                    }
-
-                    let session = self.session.as_mut().expect("session created when absent");
-                    session.set_runner_sender(runner_sender);
-                    let existing_handles = session.handles();
-                    match session.add_downloads(
-                        restored
-                            .downloads
-                            .iter()
-                            .map(|queued| queued.download.clone()),
-                    ) {
-                        Ok(_) => {
-                            let accepted_handles = session.handles();
-                            self.record_accepted_downloads(
-                                &restored.downloads,
-                                &existing_handles,
-                                &accepted_handles,
-                            );
-                            expose_accepted_downloads(
-                                &mut self.home,
-                                &restored.downloads,
-                                &existing_handles,
-                                &accepted_handles,
-                            );
+                    match self.queue_downloads(restored.downloads) {
+                        Ok(accepted) => {
+                            for download in accepted {
+                                self.home.add_active_download(download);
+                            }
                             if !restored.errors.is_empty() {
                                 self.home.add_error(restored.errors.join("\n"));
                             }
@@ -599,17 +537,40 @@ impl App {
         }
     }
 
-    fn record_accepted_downloads(
-        &mut self,
-        downloads: &[QueuedDownload],
-        existing_handles: &HashSet<String>,
-        accepted_handles: &HashSet<String>,
-    ) {
-        for (handle, record) in records_by_handle(downloads) {
-            if is_newly_accepted_handle(&handle, existing_handles, accepted_handles) {
-                self.download_records.insert(handle, record);
+    /// Adds downloads to the active session, starting one when needed, and
+    /// returns the ones that were not already part of it.
+    fn queue_downloads(&mut self, downloads: Vec<QueuedDownload>) -> Result<Vec<Download>, String> {
+        let runner_sender = self
+            .runner_sender
+            .clone()
+            .ok_or("Download runner is not ready yet")?;
+        let session = self.session.get_or_insert_with(|| {
+            TransferSession::new(self.mega.clone(), self.settings.config.clone())
+        });
+        session.set_runner_sender(runner_sender);
+
+        let existing_handles = session.handles();
+        session
+            .add_downloads(downloads.iter().map(|queued| queued.download.clone()))
+            .map_err(|error| format!("Failed to queue downloads: {error}"))?;
+
+        let mut accepted = Vec::new();
+        for queued in downloads {
+            let handle = &queued.download.node.handle;
+            if existing_handles.contains(handle) {
+                continue;
             }
+            // The session may have numbered the file name, so use its copy.
+            let Some(download) = session.transfer(handle) else {
+                continue;
+            };
+            self.download_records.insert(
+                handle.clone(),
+                session_record(download, queued.source_url.clone()),
+            );
+            accepted.push(download.clone());
         }
+        Ok(accepted)
     }
 
     fn retain_download_records(&mut self, records: Vec<DownloadSessionRecord>) {
@@ -631,21 +592,14 @@ impl App {
     }
 }
 
-fn records_by_handle(downloads: &[QueuedDownload]) -> HashMap<String, DownloadSessionRecord> {
-    downloads
-        .iter()
-        .map(|queued| {
-            (
-                queued.download.node.handle.clone(),
-                DownloadSessionRecord {
-                    source_url: queued.source_url.clone(),
-                    node_handle: queued.download.node.handle.clone(),
-                    destination_dir: queued.download.file_path.clone(),
-                    expected_size: queued.download.node.size,
-                },
-            )
-        })
-        .collect()
+fn session_record(download: &Download, source_url: String) -> DownloadSessionRecord {
+    DownloadSessionRecord {
+        source_url,
+        node_handle: download.node.handle.clone(),
+        destination_dir: download.file_path.clone(),
+        file_name: Some(download.file_name.clone()),
+        expected_size: download.node.size,
+    }
 }
 
 fn retain_download_records(
@@ -680,28 +634,6 @@ fn snapshot_records(
     Ok(records.into_values().collect())
 }
 
-fn expose_accepted_downloads(
-    home: &mut Home,
-    downloads: &[QueuedDownload],
-    existing_handles: &HashSet<String>,
-    accepted_handles: &HashSet<String>,
-) {
-    for queued in downloads {
-        let handle = &queued.download.node.handle;
-        if is_newly_accepted_handle(handle, existing_handles, accepted_handles) {
-            home.add_active_download(queued.download.clone());
-        }
-    }
-}
-
-fn is_newly_accepted_handle(
-    handle: &str,
-    existing_handles: &HashSet<String>,
-    accepted_handles: &HashSet<String>,
-) -> bool {
-    !existing_handles.contains(handle) && accepted_handles.contains(handle)
-}
-
 async fn restore_downloads(mega: MegaClient) -> Result<RestoredDownloads, String> {
     let records = session_persistence::load().map_err(|error| error.to_string())?;
     let mut records_by_url: HashMap<String, Vec<DownloadSessionRecord>> = HashMap::new();
@@ -732,14 +664,17 @@ async fn restore_downloads(mega: MegaClient) -> Result<RestoredDownloads, String
                 continue;
             }
             // Versions before 1.4.4 saved folder names exactly as they were shared.
-            if !is_contained(&record.destination_dir) {
+            if !record.is_contained() {
                 errors.push(format!(
                     "Skipped {} because its saved folder is outside the download folder. Import its link again to download it.",
                     node.name
                 ));
                 continue;
             }
-            let file = MegaFile::new(node.clone(), record.destination_dir);
+            let mut file = MegaFile::new(node.clone(), record.destination_dir);
+            if let Some(file_name) = record.file_name {
+                file = file.with_file_name(file_name);
+            }
             let download = Download::restore(&file)
                 .await
                 .map_err(|error| format!("Failed to inspect {}: {error}", node.name))?;
@@ -806,22 +741,46 @@ pub(crate) fn build_app() -> iced::Application<impl iced::Program<Message = Mess
 
 #[cfg(test)]
 mod tests {
-    use super::{expose_accepted_downloads, records_by_handle, retain_download_records};
+    use super::{App, Import, Route, Settings, mega_builder, retain_download_records};
     use crate::app::screens::choose_files::QueuedDownload;
     use crate::app::screens::home::Home;
+    use crate::config::Config;
     use crate::mega_client::Node;
     use crate::session_persistence::{self, DownloadSessionRecord};
-    use crate::{Download, MegaFile};
+    use crate::{Download, MegaFile, RunnerMessage};
     use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
+    use tokio::sync::mpsc::{Receiver, channel};
+
+    fn test_app(config: Config) -> (App, Receiver<RunnerMessage>) {
+        let (sender, receiver) = channel(64);
+        let app = App {
+            mega: mega_builder(&config).expect("build client"),
+            settings: Settings::new(config),
+            import: Import::new(),
+            choose_files: None,
+            home: Home::new(),
+            session: None,
+            runner_sender: Some(sender),
+            file_handles: HashSet::new(),
+            download_records: HashMap::new(),
+            persist_download_sessions: false,
+            restore_started: false,
+            close_pending: false,
+            route: Route::Home,
+            error_modal: None,
+            update_release: None,
+        };
+        (app, receiver)
+    }
 
     #[tokio::test]
     async fn settings_apply_routes_an_active_download_retry_through_the_new_proxy()
     -> anyhow::Result<()> {
-        use super::{App, Config, Import, Message, Route, Settings, SettingsMessage, mega_builder};
+        use super::{Message, SettingsMessage};
+        use crate::ProxyMode;
         use crate::app::screens::settings::Section as SettingsSection;
-        use crate::{ProxyMode, TransferSession};
         use anyhow::{Context, ensure};
         use std::time::Duration;
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -853,33 +812,18 @@ mod tests {
             check_for_updates: false,
             ..Config::default()
         };
-        let mega = mega_builder(&config)?;
-        let mut session = TransferSession::new(mega.clone(), config.clone());
-        let (sender, _receiver) = tokio::sync::mpsc::channel(16);
-        session.set_runner_sender(sender.clone());
-        let mut app = App {
-            settings: Settings::new(config),
-            import: Import::new(),
-            choose_files: None,
-            home: Home::new(),
-            mega,
-            session: Some(session),
-            runner_sender: Some(sender),
-            file_handles: HashSet::new(),
-            download_records: HashMap::new(),
-            persist_download_sessions: false,
-            restore_started: false,
-            close_pending: false,
-            route: Route::Settings,
-            error_modal: None,
-            update_release: None,
-        };
+        let (mut app, _receiver) = test_app(config);
+        app.route = Route::Settings;
         let temp = tempfile::tempdir()?;
         let download = Download::new(&MegaFile::new(
             Node::test_file("A1b2C3", "concert.flac", 2_097_152),
             temp.path().to_path_buf(),
         ));
-        app.session.as_mut().unwrap().add_downloads([download])?;
+        app.queue_downloads(vec![QueuedDownload {
+            download,
+            source_url: "https://mega.nz/file/A1b2C3#key".to_string(),
+        }])
+        .map_err(anyhow::Error::msg)?;
 
         let deadline = Duration::from_secs(5);
         let observation = timeout(deadline, async {
@@ -916,29 +860,46 @@ mod tests {
         observation.context("timed out waiting for the transfer's proxy CONNECT")?
     }
 
-    #[test]
-    fn accepted_queue_records_keep_restore_provenance() {
-        let file = MegaFile::new(
-            Node::test_file("A1b2C3", "example-video.mkv", 2_097_152),
-            PathBuf::from("courses/rust"),
-        );
-        let queued = QueuedDownload {
-            download: Download::new(&file),
-            source_url: "https://mega.nz/folder/AbCdEf#trusted-key".to_string(),
+    #[tokio::test]
+    async fn accepted_downloads_keep_the_details_needed_to_restore_them() {
+        // A blocked parent folder keeps the workers from reaching MEGA.
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let blocker = temp.path().join("blocker");
+        std::fs::write(&blocker, b"").expect("write blocker");
+        let folder = blocker.join("courses/rust");
+        let queued = |handle: &str, share: &str| QueuedDownload {
+            download: Download::new(&MegaFile::new(
+                Node::test_file(handle, "example-video.mkv", 2_097_152),
+                folder.clone(),
+            )),
+            source_url: format!("https://mega.nz/folder/{share}#trusted-key"),
         };
+        let (mut app, _receiver) = test_app(Config::default());
 
-        let records = records_by_handle(&[queued]);
-        let record = records
-            .get("A1b2C3")
-            .expect("record for accepted queue item");
+        let accepted = app
+            .queue_downloads(vec![queued("A1b2C3", "AbCdEf"), queued("D4e5F6", "GhIjKl")])
+            .expect("queue downloads");
+        let repeated = app
+            .queue_downloads(vec![queued("A1b2C3", "Another")])
+            .expect("queue the same file again");
+        app.session.take().unwrap().abort_background();
 
+        assert_eq!(accepted.len(), 2);
+        assert!(repeated.is_empty());
+        let record = &app.download_records["A1b2C3"];
         assert_eq!(
             record.source_url,
             "https://mega.nz/folder/AbCdEf#trusted-key"
         );
         assert_eq!(record.node_handle, "A1b2C3");
-        assert_eq!(record.destination_dir, PathBuf::from("courses/rust"));
+        assert_eq!(record.destination_dir, folder);
+        assert_eq!(record.file_name.as_deref(), Some("example-video.mkv"));
         assert_eq!(record.expected_size, 2_097_152);
+        assert_eq!(
+            app.download_records["D4e5F6"].file_name.as_deref(),
+            Some("example-video (1).mkv"),
+            "the record must hold the name chosen by the session"
+        );
     }
 
     #[test]
@@ -949,6 +910,7 @@ mod tests {
                 source_url: "https://mega.nz/file/active#key".to_string(),
                 node_handle: "active-handle".to_string(),
                 destination_dir: PathBuf::from("downloads/active"),
+                file_name: None,
                 expected_size: 4_096,
             },
         )]);
@@ -960,12 +922,14 @@ mod tests {
                     source_url: "https://mega.nz/file/stale#key".to_string(),
                     node_handle: "active-handle".to_string(),
                     destination_dir: PathBuf::from("downloads/stale"),
+                    file_name: None,
                     expected_size: 4_096,
                 },
                 DownloadSessionRecord {
                     source_url: "https://mega.nz/folder/retry#key".to_string(),
                     node_handle: "retry-handle".to_string(),
                     destination_dir: PathBuf::from("downloads/retry"),
+                    file_name: None,
                     expected_size: 8_192,
                 },
             ],
@@ -992,6 +956,7 @@ mod tests {
                 source_url: "https://mega.nz/file/restore#key".to_string(),
                 node_handle: "restore-handle".to_string(),
                 destination_dir: PathBuf::from("downloads/restore"),
+                file_name: None,
                 expected_size: 8_192,
             }],
         )
@@ -1002,6 +967,7 @@ mod tests {
                 source_url: "https://mega.nz/file/queued#key".to_string(),
                 node_handle: "queued-handle".to_string(),
                 destination_dir: PathBuf::from("downloads/queued"),
+                file_name: None,
                 expected_size: 4_096,
             },
         )]);
@@ -1021,8 +987,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn accepted_restored_download_is_visible_with_seeded_progress() {
+    #[tokio::test]
+    async fn accepted_restored_download_is_visible_with_seeded_progress() {
+        use super::{Message, RestoredDownloads};
+
         let file = MegaFile::new(
             Node::test_file("restored-handle", "restored.bin", 1_024),
             PathBuf::from("saved"),
@@ -1030,20 +998,19 @@ mod tests {
         let download = Download::new(&file);
         download.set_downloaded(256);
         download.pause();
-        let queued = QueuedDownload {
-            download,
-            source_url: "https://mega.nz/file/restored#key".to_string(),
-        };
-        let mut home = Home::new();
+        let (mut app, _receiver) = test_app(Config::default());
 
-        expose_accepted_downloads(
-            &mut home,
-            &[queued],
-            &HashSet::new(),
-            &HashSet::from(["restored-handle".to_string()]),
-        );
+        let _ = app.update(Message::RestoreFinished(Ok(RestoredDownloads {
+            downloads: vec![QueuedDownload {
+                download,
+                source_url: "https://mega.nz/file/restored#key".to_string(),
+            }],
+            retained_records: Vec::new(),
+            errors: Vec::new(),
+        })));
+        app.session.take().unwrap().abort_background();
 
-        let visible = &home.active_downloads()["restored-handle"];
+        let visible = &app.home.active_downloads()["restored-handle"];
         assert!(visible.is_paused());
         assert_eq!(visible.downloaded.load(Ordering::Relaxed), 256);
         assert_eq!(visible.progress(), 0.25);

@@ -1,5 +1,6 @@
 //! Turns names chosen by whoever shared a link into names that are safe on disk.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
 
 /// Longest path component on every supported file system. Unix counts bytes
@@ -39,6 +40,54 @@ pub(crate) fn local_name(name: &str) -> String {
 pub(crate) fn is_contained(path: &Path) -> bool {
     path.components()
         .all(|component| matches!(component, Component::Normal(_)))
+}
+
+/// Converts the names inside one folder and numbers the repeated ones. MEGA
+/// allows any number of items with the same name in a folder. The first keeps
+/// its name and later ones become "notes (1).txt", "notes (2).txt" and so on.
+pub(crate) fn unique_local_names(names: &[&str]) -> Vec<String> {
+    let local_names: Vec<String> = names.iter().map(|name| local_name(name)).collect();
+    // A number is skipped when some other item already has that exact name.
+    let original: HashSet<String> = local_names
+        .iter()
+        .map(|name| comparison_key(name))
+        .collect();
+    let mut used = HashSet::new();
+    let mut last_number: HashMap<String, usize> = HashMap::new();
+
+    local_names
+        .into_iter()
+        .map(|name| {
+            let key = comparison_key(&name);
+            if used.insert(key.clone()) {
+                return name;
+            }
+            let number = last_number.entry(key).or_default();
+            loop {
+                *number += 1;
+                let candidate = numbered(&name, *number);
+                let candidate_key = comparison_key(&candidate);
+                if !original.contains(&candidate_key) && used.insert(candidate_key) {
+                    return candidate;
+                }
+            }
+        })
+        .collect()
+}
+
+/// Adds a number in front of the extension, as in "notes (1).txt".
+pub(crate) fn numbered(name: &str, number: usize) -> String {
+    let (stem, extension) = split_extension(name);
+    format!("{stem} ({number}){extension}")
+}
+
+/// Two names or paths with the same key refer to the same item on disk.
+pub(crate) fn comparison_key(path: &str) -> String {
+    if cfg!(any(windows, target_os = "macos")) {
+        path.to_lowercase()
+    } else {
+        path.to_string()
+    }
 }
 
 fn local_name_for(name: &str, platform: Platform) -> String {
@@ -138,7 +187,10 @@ fn split_extension(name: &str) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_NAME_LENGTH, Platform, is_contained, length, local_name_for};
+    use super::{
+        MAX_NAME_LENGTH, Platform, comparison_key, is_contained, length, local_name_for, numbered,
+        unique_local_names,
+    };
     use std::path::Path;
 
     #[test]
@@ -222,5 +274,40 @@ mod tests {
         assert!(is_contained(Path::new("Courses/Rust")));
         assert!(!is_contained(Path::new("/tmp")));
         assert!(!is_contained(Path::new("Courses/../../..")));
+    }
+
+    #[test]
+    fn duplicates_are_numbered_around_names_that_already_exist() {
+        let names = ["notes.txt", "notes.txt", "notes (1).txt", "notes.txt"];
+        assert_eq!(
+            unique_local_names(&names),
+            [
+                "notes.txt",
+                "notes (2).txt",
+                "notes (1).txt",
+                "notes (3).txt"
+            ]
+        );
+    }
+
+    #[test]
+    fn names_that_become_equal_on_disk_are_numbered() {
+        assert_eq!(
+            unique_local_names(&["a/b", "a_b", ""]),
+            ["a_b", "a_b (1)", "_"]
+        );
+    }
+
+    #[test]
+    fn numbers_go_before_the_extension() {
+        assert_eq!(numbered("backup.tar.gz", 2), "backup.tar (2).gz");
+        assert_eq!(numbered(".profile", 1), ".profile (1)");
+        assert_eq!(numbered("README", 12), "README (12)");
+    }
+
+    #[test]
+    fn case_matters_only_where_the_file_system_says_so() {
+        let same = comparison_key("Report.PDF") == comparison_key("report.pdf");
+        assert_eq!(same, cfg!(any(windows, target_os = "macos")));
     }
 }

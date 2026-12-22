@@ -47,6 +47,8 @@ pub(crate) struct Node {
     pub(crate) parent: Option<String>,
     pub(crate) kind: NodeKind,
     pub(crate) size: u64,
+    /// Unix time in seconds. Missing for links to a single file.
+    pub(crate) created_at: Option<i64>,
     aes_key: [u8; 16],
     aes_iv: Option<[u8; 8]>,
     pub(crate) root_handle: String,
@@ -62,6 +64,7 @@ impl Node {
             parent: Some("root".to_string()),
             kind: NodeKind::File,
             size,
+            created_at: None,
             aes_key: [0; 16],
             aes_iv: Some([0; 8]),
             root_handle: handle,
@@ -76,6 +79,7 @@ impl Node {
             parent: None,
             kind: NodeKind::Folder,
             size: 0,
+            created_at: None,
             aes_key: [0; 16],
             aes_iv: None,
             root_handle: handle,
@@ -397,6 +401,7 @@ impl MegaClient {
             parent: None,
             kind: NodeKind::File,
             size: file.size,
+            created_at: None,
             aes_key,
             aes_iv: Some(aes_iv),
             root_handle: parsed.node_id,
@@ -585,6 +590,7 @@ impl MegaClient {
                 parent: file.parent,
                 kind,
                 size: file.size.unwrap_or(0),
+                created_at: file.created_at,
                 aes_key,
                 aes_iv,
                 root_handle: parsed.node_id.clone(),
@@ -659,6 +665,8 @@ struct FileNode {
     key: Option<String>,
     #[serde(rename = "s")]
     size: Option<u64>,
+    #[serde(rename = "ts", default)]
+    created_at: Option<i64>,
     #[serde(rename = "sk")]
     sharing_key: Option<String>,
 }

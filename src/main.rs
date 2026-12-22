@@ -1,7 +1,7 @@
 #[cfg(feature = "gui")]
 use crate::app::build_app;
 use crate::cli::{CliArgs, run_cli};
-use crate::local_name::local_name;
+use crate::local_name::{local_name, unique_local_names};
 use crate::mega_client::{MegaClient, Node, NodeKind};
 use clap::Parser;
 use log::{LevelFilter, error};
@@ -75,6 +75,11 @@ impl MegaFile {
             file_path,
             children: Vec::new(),
         }
+    }
+
+    fn with_file_name(mut self, file_name: String) -> Self {
+        self.file_name = file_name;
+        self
     }
 
     fn add_children(mut self, children: Vec<Self>) -> Self {
@@ -193,40 +198,38 @@ fn build_file_tree(nodes: &HashMap<String, Node>) -> Vec<MegaFile> {
         }
     }
 
-    roots
-        .into_iter()
-        .map(|root_node| parse_files(root_node, PathBuf::new(), &children_by_parent))
-        .collect()
+    parse_folder(roots, PathBuf::new(), &children_by_parent)
 }
 
 /// Recursive function that builds the file structure using a precomputed
 /// parent -> children index.
 ///
-/// `path` here is the *parent directory path* of `node`.
-fn parse_files<'a>(
-    node: &'a Node,
+/// `path` is the directory that holds `nodes`.
+fn parse_folder<'a>(
+    mut nodes: Vec<&'a Node>,
     path: PathBuf,
     children_by_parent: &HashMap<&'a str, Vec<&'a Node>>,
-) -> MegaFile {
-    // Directory path including this node's name
-    let mut current_path = path.clone();
-    current_path.push(local_name(&node.name));
+) -> Vec<MegaFile> {
+    // Oldest first, so an item keeps its name on disk when its owner later
+    // adds another one with the same name.
+    nodes.sort_by_key(|node| (node.created_at, &node.handle));
+    let names: Vec<&str> = nodes.iter().map(|node| node.name.as_str()).collect();
 
-    // Build children MegaFiles (if any)
-    let children: Vec<MegaFile> = children_by_parent
-        .get(node.handle.as_str())
-        .into_iter()
-        .flat_map(|children_vec| children_vec.iter())
-        .map(|child_node| {
-            if child_node.kind == NodeKind::Folder {
-                parse_files(child_node, current_path.clone(), children_by_parent)
-            } else {
-                MegaFile::new((*child_node).clone(), current_path.clone())
-            }
+    nodes
+        .iter()
+        .zip(unique_local_names(&names))
+        .map(|(node, file_name)| {
+            let children = match children_by_parent.get(node.handle.as_str()) {
+                Some(children) if node.kind == NodeKind::Folder => {
+                    parse_folder(children.clone(), path.join(&file_name), children_by_parent)
+                }
+                _ => Vec::new(),
+            };
+            MegaFile::new((*node).clone(), path.clone())
+                .with_file_name(file_name)
+                .add_children(children)
         })
-        .collect();
-
-    MegaFile::new(node.clone(), path).add_children(children)
+        .collect()
 }
 
 /// Format a byte count into a human-readable string

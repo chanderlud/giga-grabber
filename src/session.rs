@@ -1,5 +1,6 @@
 use crate::WorkerHandle;
 use crate::config::Config;
+use crate::local_name::{comparison_key, numbered};
 use crate::worker::{
     Download, DownloadDriver, RunnerMessage, TransferOutcome, WorkerPool, spawn_workers,
 };
@@ -72,6 +73,11 @@ impl<D: DownloadDriver> TransferSession<D> {
         self.transfers.keys().cloned().collect()
     }
 
+    #[cfg(feature = "gui")]
+    pub(crate) fn transfer(&self, handle: &str) -> Option<&Download> {
+        self.transfers.get(handle)
+    }
+
     #[cfg(test)]
     pub(crate) fn has_live_transfers(&self) -> bool {
         !self.transfers.is_empty()
@@ -96,6 +102,8 @@ impl<D: DownloadDriver> TransferSession<D> {
     ///
     /// Returns how many transfers were **newly** queued. Downloads whose `node.handle`
     /// already exists in this session are skipped (append is idempotent per handle).
+    /// A download that would share its output path with a live one, such as a file with
+    /// the same name from another link, is saved under a numbered name.
     pub(crate) fn add_downloads(
         &mut self,
         downloads: impl IntoIterator<Item = Download>,
@@ -107,10 +115,18 @@ impl<D: DownloadDriver> TransferSession<D> {
         }
 
         let mut added = 0usize;
+        let mut output_paths: HashSet<String> = self.transfers.values().map(output_key).collect();
 
-        for download in downloads {
+        for mut download in downloads {
             if self.transfers.contains_key(&download.node.handle) {
                 continue;
+            }
+
+            let original_name = download.file_name.clone();
+            let mut number = 0;
+            while !output_paths.insert(output_key(&download)) {
+                number += 1;
+                download.file_name = numbered(&original_name, number);
             }
 
             self.download_sender
@@ -241,6 +257,10 @@ impl<D: DownloadDriver> TransferSession<D> {
 struct WorkerState {
     handles: Vec<WorkerHandle>,
     cancel: CancellationToken,
+}
+
+fn output_key(download: &Download) -> String {
+    comparison_key(&download.final_path().to_string_lossy())
 }
 
 impl WorkerState {

@@ -96,6 +96,7 @@ async fn names_in_a_share_cannot_leave_the_download_folder() {
             ("absolute", absolute_target.to_str().unwrap()),
             ("parent", "../../parent.txt"),
             ("dots", ".."),
+            ("empty", ""),
             ("unicode", "Año 2026 – résumé.txt"),
         ],
     );
@@ -120,4 +121,93 @@ async fn names_in_a_share_cannot_leave_the_download_folder() {
         PathBuf::from(".._outside").join(".._.._parent.txt"),
         "parent".to_string()
     )));
+    assert_eq!(saved.len(), 5, "every file must be saved: {saved:?}");
+}
+
+fn created(mut node: Node, parent: Option<&str>, created_at: i64) -> (String, Node) {
+    node.parent = parent.map(str::to_string);
+    node.created_at = Some(created_at);
+    (node.handle.clone(), node)
+}
+
+#[tokio::test]
+async fn files_and_folders_with_the_same_name_are_all_saved() {
+    let nodes = HashMap::from([
+        created(Node::test_folder("root", "Course"), None, 1),
+        created(Node::test_file("newest", "notes.txt", 6), Some("root"), 30),
+        created(Node::test_file("oldest", "notes.txt", 6), Some("root"), 10),
+        created(Node::test_file("middle", "notes.txt", 6), Some("root"), 20),
+        created(
+            Node::test_file("natural", "notes (1).txt", 7),
+            Some("root"),
+            40,
+        ),
+        created(Node::test_folder("week-a", "Week 1"), Some("root"), 50),
+        created(Node::test_folder("week-b", "Week 1"), Some("root"), 60),
+        created(
+            Node::test_file("slides-a", "slides.pdf", 8),
+            Some("week-a"),
+            51,
+        ),
+        created(
+            Node::test_file("slides-b", "slides.pdf", 8),
+            Some("week-b"),
+            61,
+        ),
+    ]);
+    let temp = TempDir::new().expect("temp dir");
+
+    run_to_completion(downloads_in(temp.path(), &build_file_tree(&nodes))).await;
+
+    let expected = [
+        ("Course/Week 1 (1)/slides.pdf", "slides-b"),
+        ("Course/Week 1/slides.pdf", "slides-a"),
+        ("Course/notes (1).txt", "natural"),
+        ("Course/notes (2).txt", "middle"),
+        ("Course/notes (3).txt", "newest"),
+        ("Course/notes.txt", "oldest"),
+    ];
+    let mut expected = expected.map(|(path, handle)| (PathBuf::from(path), handle.to_string()));
+    expected.sort();
+    assert_eq!(saved_files(temp.path()), expected);
+}
+
+#[tokio::test]
+async fn choosing_only_a_later_duplicate_keeps_its_number() {
+    let share = share("Course", &[("a", "notes.txt"), ("b", "notes.txt")]);
+    let temp = TempDir::new().expect("temp dir");
+    let chosen = downloads_in(temp.path(), &share)
+        .into_iter()
+        .filter(|download| download.node.handle == "b")
+        .collect();
+
+    run_to_completion(chosen).await;
+    run_to_completion(downloads_in(temp.path(), &share)).await;
+
+    assert_eq!(
+        saved_files(temp.path()),
+        [
+            (PathBuf::from("Course/notes (1).txt"), "b".to_string()),
+            (PathBuf::from("Course/notes.txt"), "a".to_string()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_same_file_name_from_two_links_is_saved_twice() {
+    let temp = TempDir::new().expect("temp dir");
+    let downloads = ["first-link", "second-link"].map(|handle| {
+        let node = Node::test_file(handle, "movie.mkv", 8);
+        Download::new(&MegaFile::new(node, temp.path().to_path_buf()))
+    });
+
+    run_to_completion(downloads.to_vec()).await;
+
+    assert_eq!(
+        saved_files(temp.path()),
+        [
+            (PathBuf::from("movie (1).mkv"), "second-link".to_string()),
+            (PathBuf::from("movie.mkv"), "first-link".to_string()),
+        ]
+    );
 }

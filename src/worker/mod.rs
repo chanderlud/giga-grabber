@@ -32,7 +32,7 @@ pub(crate) enum PauseState {
 pub(crate) struct Download {
     pub(crate) node: crate::mega_client::Node,
     pub(crate) file_path: PathBuf,
-    file_name: String,
+    pub(crate) file_name: String,
     pub(crate) downloaded: Arc<AtomicUsize>,
     start: Arc<RwLock<Option<Instant>>>,
     pub(crate) stop: CancellationToken,
@@ -103,7 +103,7 @@ impl Download {
             .join(format!("{}.partial", self.file_name))
     }
 
-    fn final_path(&self) -> PathBuf {
+    pub(crate) fn final_path(&self) -> PathBuf {
         self.destination_path().join(&self.file_name)
     }
 
