@@ -39,7 +39,7 @@ Options:
           Minimum retry delay in seconds (default: 10)
 
       --proxy-mode <PROXY_MODE>
-          Proxy mode: none, single, or random (default: none)
+          Proxy mode: none, single, or random (default: single for one proxy, random for several)
 
           Possible values:
           - none:   No proxy
@@ -55,6 +55,8 @@ Options:
   -V, --version
           Print version
 ```
+
+The exit code is 0 when every file was downloaded and 1 when any file failed or was left unfinished.
 
 ## GUI
 

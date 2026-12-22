@@ -1,6 +1,6 @@
 #[cfg(feature = "gui")]
 use crate::app::build_app;
-use crate::cli::{CliArgs, run_cli};
+use crate::cli::CliArgs;
 use crate::local_name::{local_name, unique_local_names};
 use crate::mega_client::{MegaClient, Node, NodeKind};
 use clap::Parser;
@@ -132,16 +132,7 @@ fn main() -> iced::Result {
 
     if has_cli_args {
         // CLI mode: parse args with clap, then run downloads inside a Tokio runtime
-        let cli = CliArgs::parse();
-        let rt = tokio::runtime::Runtime::new().expect("Failed to create Tokio runtime");
-
-        rt.block_on(async move {
-            if let Err(err) = run_cli(cli).await {
-                error!("CLI error: {err:?}");
-            }
-        });
-
-        Ok(())
+        std::process::exit(cli::main(CliArgs::parse()))
     } else {
         // No CLI args → launch GUI
         build_app().run()
@@ -154,18 +145,12 @@ fn main() {
     log_panics::init();
 
     // CLI-only build always runs in CLI mode
-    let cli = CliArgs::parse();
-    let rt = tokio::runtime::Runtime::new().expect("Failed to create Tokio runtime");
-
-    rt.block_on(async move {
-        if let Err(err) = run_cli(cli).await {
-            error!("CLI error: {err:?}");
-        }
-    });
+    std::process::exit(cli::main(CliArgs::parse()))
 }
 
 /// load the nodes of a mega folder producing an array of MegaFile
 /// each MegaFile is prepared to become a Download
+#[cfg(feature = "gui")]
 async fn get_files(
     mega: MegaClient,
     url: String,

@@ -576,6 +576,7 @@ pub(crate) mod fake {
         Pause,
         PauseThenQuickResume,
         Fail(String),
+        OutOfBandwidth,
         Hang,
     }
 
@@ -626,6 +627,7 @@ pub(crate) mod fake {
                     Ok(false)
                 }
                 DriverAction::Fail(message) => Err(anyhow!(message)),
+                DriverAction::OutOfBandwidth => Err(super::OutOfBandwidthError.into()),
                 DriverAction::Hang => loop {
                     if download.stop.is_cancelled() {
                         return Ok(true);
