@@ -1,6 +1,7 @@
 use crate::app::MONOSPACE;
 use crate::app::components::{download_item, metric_graph};
 use crate::app::metrics::TransferMetrics;
+use crate::app::screens::choose_files::QueuedDownload;
 use crate::config::{DownloadsLayout, GraphPlacement};
 use crate::{Download, app::styles};
 use iced::alignment::{Horizontal, Vertical};
@@ -12,9 +13,16 @@ use std::time::Instant;
 
 pub(crate) struct Home {
     active_downloads: HashMap<String, Download>,
+    stopped_downloads: Vec<StoppedDownload>,
     errors: Vec<String>,
     bandwidth_counter: usize,
     metrics: TransferMetrics,
+}
+
+/// A download that ended without a usable file and can be retried.
+struct StoppedDownload {
+    queued: QueuedDownload,
+    status: String,
 }
 
 #[derive(Debug, Clone)]
@@ -25,17 +33,21 @@ pub(crate) enum Message {
     PauseDownload(String),
     ResumeDownloads,
     ResumeDownload(String),
+    RetryDownload(String),
+    DismissDownload(String),
 }
 
 pub(crate) enum Action {
     None,
     StopWorkers,
+    Retry(Box<QueuedDownload>),
 }
 
 impl Home {
     pub(crate) fn new() -> Self {
         Self {
             active_downloads: HashMap::new(),
+            stopped_downloads: Vec::new(),
             errors: Vec::new(),
             bandwidth_counter: 0,
             metrics: TransferMetrics::default(),
@@ -55,8 +67,32 @@ impl Home {
         Some(download)
     }
 
+    pub(crate) fn add_stopped_download(&mut self, queued: QueuedDownload, status: String) {
+        self.stopped_downloads
+            .push(StoppedDownload { queued, status });
+    }
+
+    pub(crate) fn remove_stopped_download(&mut self, id: &str) {
+        self.stopped_downloads
+            .retain(|stopped| stopped.queued.download.node.handle != id);
+    }
+
     pub(crate) fn add_error(&mut self, error: String) {
         self.errors.push(error);
+    }
+
+    /// Names and statuses of the rows that offer Retry.
+    #[cfg(test)]
+    pub(crate) fn stopped_statuses(&self) -> Vec<(&str, &str)> {
+        self.stopped_downloads
+            .iter()
+            .map(|stopped| {
+                (
+                    stopped.queued.download.node.name.as_str(),
+                    stopped.status.as_str(),
+                )
+            })
+            .collect()
     }
 
     pub(crate) fn active_downloads(&self) -> &HashMap<String, Download> {
@@ -116,6 +152,18 @@ impl Home {
                 }
                 Action::None
             }
+            // The row stays until the session accepts the download again.
+            Message::RetryDownload(id) => self
+                .stopped_downloads
+                .iter()
+                .find(|stopped| stopped.queued.download.node.handle == id)
+                .map_or(Action::None, |stopped| {
+                    Action::Retry(Box::new(stopped.queued.clone()))
+                }),
+            Message::DismissDownload(id) => {
+                self.remove_stopped_download(&id);
+                Action::None
+            }
         }
     }
 
@@ -140,7 +188,22 @@ impl Home {
             );
         }
 
-        if self.active_downloads.is_empty() {
+        for (index, stopped) in self.stopped_downloads.iter().enumerate() {
+            download_list = download_list.push(
+                download_item::stopped_download_item(
+                    &stopped.queued.download,
+                    &stopped.status,
+                    self.active_downloads.len() + index,
+                    &layout,
+                )
+                .map(|msg| match msg {
+                    download_item::StoppedMessage::Retry(id) => Message::RetryDownload(id),
+                    download_item::StoppedMessage::Dismiss(id) => Message::DismissDownload(id),
+                }),
+            );
+        }
+
+        if self.active_downloads.is_empty() && self.stopped_downloads.is_empty() {
             download_list = download_list.push(
                 text("No active downloads")
                     .height(Length::Fixed(30_f32))

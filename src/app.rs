@@ -8,7 +8,9 @@ use crate::mega_client::MegaClient;
 use crate::session_persistence::{self, DownloadSessionRecord};
 use crate::update_check::{self, ReleaseInfo, UpdateCheckError, UpdateStatus};
 use crate::worker::mega_client::mega_builder;
-use crate::{Download, MegaFile, NodeKind, RunnerMessage, SessionEvent, TransferSession};
+use crate::{
+    Download, MegaFile, NodeKind, RunnerMessage, SessionEvent, TransferOutcome, TransferSession,
+};
 use iced::font::{Family, Weight};
 use iced::time::every;
 use iced::widget::{Row, container, text};
@@ -155,6 +157,16 @@ impl App {
                         session.abort_background();
                     }
                     self.session = None;
+                    Task::none()
+                }
+                HomeAction::Retry(queued) => {
+                    let retry = QueuedDownload {
+                        download: queued.download.retry(),
+                        source_url: queued.source_url,
+                    };
+                    if let Err(error) = self.queue_downloads(vec![retry]) {
+                        self.error_modal = Some(error);
+                    }
                     Task::none()
                 }
             },
@@ -506,10 +518,17 @@ impl App {
                     SessionEvent::TransferActive(download) => {
                         self.home.add_active_download(*download);
                     }
-                    SessionEvent::TransferTerminal(download, _) => {
+                    SessionEvent::TransferTerminal(download, outcome) => {
                         let handle = &download.node.handle;
                         self.home.remove_active_download(handle);
-                        self.download_records.remove(handle);
+                        let record = self.download_records.remove(handle);
+                        if let (Some(record), Some(status)) = (record, stopped_status(outcome)) {
+                            let queued = QueuedDownload {
+                                download: *download,
+                                source_url: record.source_url,
+                            };
+                            self.home.add_stopped_download(queued, status);
+                        }
                     }
                     SessionEvent::Error(error) => {
                         self.home.add_error(error);
@@ -528,7 +547,10 @@ impl App {
 
         if drained {
             self.download_records.clear();
-            self.remove_persisted_session();
+            // Without saved sessions the file was already removed at startup or on save.
+            if self.persist_download_sessions {
+                self.remove_persisted_session();
+            }
             self.home.reset_metrics();
             if let Some(session) = &mut self.session {
                 session.finish_background();
@@ -564,6 +586,7 @@ impl App {
             let Some(download) = session.transfer(handle) else {
                 continue;
             };
+            self.home.remove_stopped_download(handle);
             self.download_records.insert(
                 handle.clone(),
                 session_record(download, queued.source_url.clone()),
@@ -589,6 +612,18 @@ impl App {
         }
         self.session = None;
         window::latest().and_then(window::close)
+    }
+}
+
+/// Describes a download that needs the user's attention. Returns None when
+/// there is nothing left to do.
+fn stopped_status(outcome: TransferOutcome) -> Option<String> {
+    match outcome {
+        TransferOutcome::Completed | TransferOutcome::Cancelled => None,
+        TransferOutcome::Failed(reason) => Some(format!("Failed: {reason}")),
+        TransferOutcome::Unverified(path) => {
+            Some(format!("Checksum mismatch. Saved as {}", path.display()))
+        }
     }
 }
 
@@ -741,17 +776,21 @@ pub(crate) fn build_app() -> iced::Application<impl iced::Program<Message = Mess
 
 #[cfg(test)]
 mod tests {
-    use super::{App, Import, Route, Settings, mega_builder, retain_download_records};
+    use super::{App, Import, Message, Route, Settings, mega_builder, retain_download_records};
+    use crate::app::screens::HomeMessage;
     use crate::app::screens::choose_files::QueuedDownload;
     use crate::app::screens::home::Home;
     use crate::config::Config;
     use crate::mega_client::Node;
     use crate::session_persistence::{self, DownloadSessionRecord};
+    use crate::worker::checksum_tests::{MegaServer, damaged, recording, recording_download};
     use crate::{Download, MegaFile, RunnerMessage};
     use std::collections::{HashMap, HashSet};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
+    use std::time::Duration;
     use tokio::sync::mpsc::{Receiver, channel};
+    use tokio::time::timeout;
 
     fn test_app(config: Config) -> (App, Receiver<RunnerMessage>) {
         let (sender, receiver) = channel(64);
@@ -778,14 +817,12 @@ mod tests {
     #[tokio::test]
     async fn settings_apply_routes_an_active_download_retry_through_the_new_proxy()
     -> anyhow::Result<()> {
-        use super::{Message, SettingsMessage};
+        use super::SettingsMessage;
         use crate::ProxyMode;
         use crate::app::screens::settings::Section as SettingsSection;
         use anyhow::{Context, ensure};
-        use std::time::Duration;
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         use tokio::net::{TcpListener, TcpStream};
-        use tokio::time::timeout;
 
         async fn accept_connect(listener: &TcpListener) -> anyhow::Result<TcpStream> {
             let (mut stream, _) = listener.accept().await?;
@@ -902,6 +939,126 @@ mod tests {
         );
     }
 
+    /// Feeds worker messages to the app until its session drains.
+    async fn run_until_drained(app: &mut App, receiver: &mut Receiver<RunnerMessage>) {
+        timeout(Duration::from_secs(20), async {
+            while app.session.is_some() {
+                let message = receiver.recv().await.expect("workers are running");
+                let _ = app.update(Message::RunnerBatch(vec![message]));
+            }
+        })
+        .await
+        .expect("session did not drain");
+    }
+
+    fn immediate_failure() -> Config {
+        Config {
+            max_retries: 1,
+            min_retry_delay: Duration::ZERO,
+            max_retry_delay: Duration::ZERO,
+            ..Config::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unverified_download_can_be_retried_until_it_matches() {
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let contents = recording();
+        let bad = damaged(&contents);
+        let server = MegaServer::start(vec![bad.clone(), bad, contents.clone()], true).await;
+        let (mut app, mut receiver) = test_app(immediate_failure());
+        app.mega = server.client();
+        let unverified = temp.path().join("concert.wav.unverified");
+        let status = format!("Checksum mismatch. Saved as {}", unverified.display());
+        let retry = || Message::Home(HomeMessage::RetryDownload("Rb3kQ1xT".to_string()));
+
+        app.queue_downloads(vec![QueuedDownload {
+            download: recording_download(temp.path(), &contents),
+            source_url: "https://mega.nz/file/Rb3kQ1xT#key".to_string(),
+        }])
+        .expect("queue download");
+        run_until_drained(&mut app, &mut receiver).await;
+        assert_eq!(app.home.stopped_statuses(), [("concert.wav", &*status)]);
+        assert!(!app.home.has_active_downloads());
+        assert!(unverified.exists());
+
+        // The first retry gets the same bad data and the second one matches.
+        let _ = app.update(retry());
+        assert!(app.home.stopped_statuses().is_empty());
+        assert_eq!(
+            app.download_records["Rb3kQ1xT"].source_url,
+            "https://mega.nz/file/Rb3kQ1xT#key"
+        );
+        run_until_drained(&mut app, &mut receiver).await;
+        assert_eq!(app.home.stopped_statuses(), [("concert.wav", &*status)]);
+
+        let _ = app.update(retry());
+        run_until_drained(&mut app, &mut receiver).await;
+        assert!(app.home.stopped_statuses().is_empty());
+        assert!(!unverified.exists());
+        assert_eq!(
+            std::fs::read(temp.path().join("concert.wav")).unwrap(),
+            contents
+        );
+        assert_eq!(server.file_requests(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_failed_download_can_be_retried_or_dismissed() {
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let folder = temp.path().join("Live");
+        std::fs::write(&folder, b"a file where the folder should go").expect("write blocker");
+        let contents = recording();
+        let server = MegaServer::start(vec![contents.clone()], true).await;
+        let (mut app, mut receiver) = test_app(immediate_failure());
+        app.mega = server.client();
+        let queued = QueuedDownload {
+            download: recording_download(&folder, &contents),
+            source_url: "https://mega.nz/file/Rb3kQ1xT#key".to_string(),
+        };
+
+        app.queue_downloads(vec![queued.clone()]).expect("queue");
+        run_until_drained(&mut app, &mut receiver).await;
+        let [(name, status)] = app.home.stopped_statuses()[..] else {
+            panic!("expected one row, got {:?}", app.home.stopped_statuses());
+        };
+        assert_eq!(name, "concert.wav");
+        assert!(status.starts_with("Failed: Cannot save to "), "{status}");
+
+        // A retry that cannot start keeps its row.
+        let sender = app.runner_sender.take();
+        let _ = app.update(Message::Home(HomeMessage::RetryDownload(
+            "Rb3kQ1xT".to_string(),
+        )));
+        assert!(app.error_modal.take().is_some());
+        assert_eq!(app.home.stopped_statuses().len(), 1);
+        app.runner_sender = sender;
+
+        // Importing the same file again replaces the row.
+        app.queue_downloads(vec![QueuedDownload {
+            download: queued.download.retry(),
+            source_url: queued.source_url,
+        }])
+        .expect("queue again");
+        assert!(app.home.stopped_statuses().is_empty());
+        run_until_drained(&mut app, &mut receiver).await;
+
+        let _ = app.update(Message::Home(HomeMessage::DismissDownload(
+            "Rb3kQ1xT".to_string(),
+        )));
+        assert!(app.home.stopped_statuses().is_empty());
+
+        std::fs::remove_file(&folder).expect("remove blocker");
+        app.queue_downloads(vec![QueuedDownload {
+            download: recording_download(&folder, &contents),
+            source_url: "https://mega.nz/file/Rb3kQ1xT#key".to_string(),
+        }])
+        .expect("queue after dismissing");
+        run_until_drained(&mut app, &mut receiver).await;
+        assert!(app.home.stopped_statuses().is_empty());
+        assert_eq!(std::fs::read(folder.join("concert.wav")).unwrap(), contents);
+    }
+
     #[test]
     fn failed_restore_records_survive_without_replacing_queued_records() {
         let mut records = HashMap::from([(
@@ -989,7 +1146,7 @@ mod tests {
 
     #[tokio::test]
     async fn accepted_restored_download_is_visible_with_seeded_progress() {
-        use super::{Message, RestoredDownloads};
+        use super::RestoredDownloads;
 
         let file = MegaFile::new(
             Node::test_file("restored-handle", "restored.bin", 1_024),

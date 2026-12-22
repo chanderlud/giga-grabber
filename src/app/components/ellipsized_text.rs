@@ -40,6 +40,11 @@ impl<'a> EllipsizedText<'a> {
         self
     }
 
+    pub(crate) fn size(mut self, size: impl Into<Pixels>) -> Self {
+        self.format.size = Some(size.into());
+        self
+    }
+
     pub(crate) fn align_y(mut self, align_y: Vertical) -> Self {
         self.format.align_y = align_y;
         self

@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::worker::mega_client::MegaClient;
+use crate::worker::mega_client::{MegaClient, Node};
 use crate::{MegaFile, WorkerHandle};
 use log::error;
 use std::error::Error;
@@ -31,7 +31,7 @@ pub(crate) enum PauseState {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Download {
-    pub(crate) node: crate::mega_client::Node,
+    pub(crate) node: Node,
     pub(crate) file_path: PathBuf,
     pub(crate) file_name: String,
     pub(crate) downloaded: Arc<AtomicUsize>,
@@ -64,11 +64,30 @@ pub(crate) enum TransferOutcome {
 
 impl Download {
     pub(crate) fn new(file: &MegaFile) -> Self {
+        Self::for_path(
+            file.node.clone(),
+            file.file_path.clone(),
+            file.file_name.clone(),
+        )
+    }
+
+    /// Creates a new download of the same file to the same path, with all
+    /// retries available again.
+    #[cfg(feature = "gui")]
+    pub(crate) fn retry(&self) -> Self {
+        Self::for_path(
+            self.node.clone(),
+            self.file_path.clone(),
+            self.file_name.clone(),
+        )
+    }
+
+    fn for_path(node: Node, file_path: PathBuf, file_name: String) -> Self {
         let (pause_state, _) = watch::channel(PauseState::Running);
         Self {
-            node: file.node.clone(),
-            file_path: file.file_path.clone(),
-            file_name: file.file_name.clone(),
+            node,
+            file_path,
+            file_name,
             downloaded: Default::default(),
             start: Default::default(),
             stop: Default::default(),
