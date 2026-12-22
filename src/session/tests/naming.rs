@@ -227,3 +227,32 @@ async fn the_same_file_name_from_two_links_is_saved_twice() {
         ]
     );
 }
+
+#[tokio::test]
+async fn a_file_named_like_a_folder_of_the_batch_is_numbered() {
+    let temp = TempDir::new().expect("temp dir");
+    let folder_share = share("Course", &[("notes", "notes.txt")]);
+    let named_like_folder = MegaFile::new(file_node("file", "Course", 8), PathBuf::new());
+
+    for file_comes_first in [false, true] {
+        let root = temp.path().join(file_comes_first.to_string());
+        let mut downloads = downloads_in(&root, &folder_share);
+        downloads.extend(downloads_in(
+            &root,
+            std::slice::from_ref(&named_like_folder),
+        ));
+        if file_comes_first {
+            downloads.reverse();
+        }
+
+        run_to_completion(downloads).await;
+
+        assert_eq!(
+            saved_files(&root),
+            [
+                (PathBuf::from("Course/notes.txt"), "notes".to_string()),
+                (PathBuf::from("Course (1)"), "file".to_string()),
+            ]
+        );
+    }
+}
