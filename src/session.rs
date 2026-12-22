@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone)]
 pub(crate) enum SessionEvent {
-    TransferActive(Download),
+    TransferActive(Box<Download>),
     TransferTerminal(String),
     Error(String),
     OutOfBandwidth(String),
@@ -138,7 +138,7 @@ impl<D: DownloadDriver> TransferSession<D> {
                 self.active_handles.insert(handle.clone());
                 self.transfers
                     .entry(handle)
-                    .or_insert_with(|| download.clone());
+                    .or_insert_with(|| Download::clone(&download));
                 events.push(SessionEvent::TransferActive(download));
             }
             RunnerMessage::Inactive { session_id, handle } if session_id == self.id => {
@@ -251,6 +251,8 @@ impl WorkerState {
 
 #[cfg(test)]
 mod limits_tests;
+#[cfg(test)]
+mod naming_tests;
 
 #[cfg(test)]
 mod tests {
@@ -389,7 +391,7 @@ mod tests {
 
         let stale_active = session.handle_runner_message(RunnerMessage::Active {
             session_id: 0,
-            download: download.clone(),
+            download: Box::new(download.clone()),
         });
         let stale_inactive = session.handle_runner_message(RunnerMessage::Inactive {
             session_id: 0,

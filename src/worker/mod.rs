@@ -32,6 +32,7 @@ pub(crate) enum PauseState {
 pub(crate) struct Download {
     pub(crate) node: crate::mega_client::Node,
     pub(crate) file_path: PathBuf,
+    file_name: String,
     pub(crate) downloaded: Arc<AtomicUsize>,
     start: Arc<RwLock<Option<Instant>>>,
     pub(crate) stop: CancellationToken,
@@ -47,6 +48,7 @@ impl Download {
         Self {
             node: file.node.clone(),
             file_path: file.file_path.clone(),
+            file_name: file.file_name.clone(),
             downloaded: Default::default(),
             start: Default::default(),
             stop: Default::default(),
@@ -82,11 +84,11 @@ impl Download {
 
     fn partial_path(&self) -> PathBuf {
         self.destination_path()
-            .join(format!("{}.partial", self.node.name))
+            .join(format!("{}.partial", self.file_name))
     }
 
     fn final_path(&self) -> PathBuf {
-        self.destination_path().join(&self.node.name)
+        self.destination_path().join(&self.file_name)
     }
 
     pub(crate) fn set_downloaded(&self, completed: u64) {
@@ -194,7 +196,7 @@ pub(crate) enum RunnerMessage {
     /// notifies UI that this download has become active
     Active {
         session_id: u64,
-        download: Download,
+        download: Box<Download>,
     },
     /// notifies the UI that this download is finished
     Inactive {
@@ -391,7 +393,7 @@ async fn worker<D: DownloadDriver>(
                 message_sender
                     .send(RunnerMessage::Active {
                         session_id,
-                        download: download.clone(),
+                        download: Box::new(download.clone()),
                     })
                     .await?;
 

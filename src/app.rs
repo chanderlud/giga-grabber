@@ -4,6 +4,7 @@ use crate::app::screens::choose_files::QueuedDownload;
 use crate::app::screens::import::ImportedFiles;
 use crate::app::screens::*;
 use crate::config::Config;
+use crate::local_name::is_contained;
 use crate::mega_client::MegaClient;
 use crate::session_persistence::{self, DownloadSessionRecord};
 use crate::update_check::{self, ReleaseInfo, UpdateCheckError, UpdateStatus};
@@ -565,7 +566,7 @@ impl App {
             for event in session.handle_runner_message(message) {
                 match event {
                     SessionEvent::TransferActive(download) => {
-                        self.home.add_active_download(download);
+                        self.home.add_active_download(*download);
                     }
                     SessionEvent::TransferTerminal(id) => {
                         self.home.remove_active_download(&id);
@@ -727,6 +728,14 @@ async fn restore_downloads(mega: MegaClient) -> Result<RestoredDownloads, String
                 continue;
             };
             if node.kind != NodeKind::File || node.size != record.expected_size {
+                continue;
+            }
+            // Versions before 1.4.4 saved folder names exactly as they were shared.
+            if !is_contained(&record.destination_dir) {
+                errors.push(format!(
+                    "Skipped {} because its saved folder is outside the download folder. Import its link again to download it.",
+                    node.name
+                ));
                 continue;
             }
             let file = MegaFile::new(node.clone(), record.destination_dir);

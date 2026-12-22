@@ -1,6 +1,7 @@
 #[cfg(feature = "gui")]
 use crate::app::build_app;
 use crate::cli::{CliArgs, run_cli};
+use crate::local_name::local_name;
 use crate::mega_client::{MegaClient, Node, NodeKind};
 use clap::Parser;
 use log::{LevelFilter, error};
@@ -16,6 +17,7 @@ use tokio::task::JoinHandle;
 mod app;
 mod cli;
 mod config;
+mod local_name;
 mod session;
 mod session_persistence;
 #[cfg(feature = "gui")]
@@ -58,13 +60,17 @@ impl Display for ProxyMode {
 #[derive(Debug, Clone)]
 struct MegaFile {
     node: Node,
+    /// Folder that holds this item, relative to the download folder.
     file_path: PathBuf,
+    /// Name on disk. The original name stays in `node.name` for display.
+    file_name: String,
     children: Vec<Self>,
 }
 
 impl MegaFile {
     fn new(node: Node, file_path: PathBuf) -> Self {
         Self {
+            file_name: local_name(&node.name),
             node,
             file_path,
             children: Vec::new(),
@@ -204,7 +210,7 @@ fn parse_files<'a>(
 ) -> MegaFile {
     // Directory path including this node's name
     let mut current_path = path.clone();
-    current_path.push(&node.name);
+    current_path.push(local_name(&node.name));
 
     // Build children MegaFiles (if any)
     let children: Vec<MegaFile> = children_by_parent
