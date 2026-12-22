@@ -352,7 +352,15 @@ pub(crate) fn spawn_workers<D: DownloadDriver>(
 /// already there.
 async fn prepare_destination(download: &Download) -> io::Result<bool> {
     create_dir_all(download.destination_path()).await?;
-    try_exists(download.final_path()).await
+    match metadata(download.final_path()).await {
+        Ok(existing) if existing.is_dir() => Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            format!("a folder named {} is in the way", download.file_name),
+        )),
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Reports the one result every accepted download ends with.

@@ -226,3 +226,66 @@ async fn the_same_file_name_from_two_links_is_saved_twice() {
         ]
     );
 }
+
+#[tokio::test]
+async fn a_file_named_like_a_folder_of_the_batch_is_numbered() {
+    let temp = TempDir::new().expect("temp dir");
+    let folder_share = share("Course", &[("notes", "notes.txt")]);
+    let named_like_folder = MegaFile::new(file_node("file", "Course", 8), PathBuf::new());
+
+    for file_comes_first in [false, true] {
+        let root = temp.path().join(file_comes_first.to_string());
+        let mut downloads = downloads_in(&root, &folder_share);
+        downloads.extend(downloads_in(
+            &root,
+            std::slice::from_ref(&named_like_folder),
+        ));
+        if file_comes_first {
+            downloads.reverse();
+        }
+
+        run_to_completion(downloads).await;
+
+        assert_eq!(
+            saved_files(&root),
+            [
+                (PathBuf::from("Course/notes.txt"), "notes".to_string()),
+                (PathBuf::from("Course (1)"), "file".to_string()),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn one_folder_written_in_two_ways_still_gives_two_names() {
+    let temp = TempDir::new().expect("temp dir");
+    let music = temp.path().join("music");
+    std::fs::create_dir_all(temp.path().join("other")).expect("create folders");
+    std::fs::create_dir(&music).expect("create folder");
+    // This one does not exist yet, like the default folder on a first start.
+    let missing = PathBuf::from("not-created-by-this-test");
+    let pairs = [
+        (music, temp.path().join("other/../music")),
+        (
+            missing.clone(),
+            std::env::current_dir().unwrap().join(missing),
+        ),
+    ];
+
+    for (first_root, second_root) in pairs {
+        let (sender, _receiver) = channel(64);
+        let mut session = TransferSession::new(HandleWriter, Config::default());
+        session.set_runner_sender(sender);
+        for (handle, root) in [("first", &first_root), ("second", &second_root)] {
+            let file = MegaFile::new(file_node(handle, "movie.mkv", 8), PathBuf::new());
+            let download = Download::new(&file, root);
+            // Paused downloads keep their name without touching the disk.
+            download.pause();
+            session.add_downloads([download]).expect("queue");
+        }
+
+        assert_eq!(session.transfers["first"].file_name, "movie.mkv");
+        assert_eq!(session.transfers["second"].file_name, "movie (1).mkv");
+        session.abort_background();
+    }
+}
