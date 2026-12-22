@@ -71,7 +71,7 @@ pub(crate) async fn wait_for_driver_calls(driver: &FakeDriver, expected: usize) 
     .expect("driver call count timeout");
 }
 
-fn encrypt_ctr_zero_key(payload: &[u8]) -> Vec<u8> {
+pub(super) fn encrypt_ctr_zero_key(payload: &[u8]) -> Vec<u8> {
     let mut encrypted = payload.to_vec();
     let key = [0_u8; 16];
     let iv = [0_u8; 16];
@@ -404,11 +404,13 @@ async fn test_real_mega_client_pause_during_send_and_stream_then_resume_and_comp
     let (base_url, fixture_state, fixture_shutdown, fixture_task) =
         spawn_local_mega_fixture(encrypted_payload).await;
 
-    let download = make_download(
+    let node = Node::test_file(
+        "handle-real-client-pause",
         "real-client-pause.bin",
         expected_plain.len() as u64,
-        temp.path().to_path_buf(),
-    );
+    )
+    .with_contents(&expected_plain);
+    let download = Download::new(&MegaFile::new(node, temp.path().to_path_buf()));
     let (download_sender, download_receiver) = kanal::unbounded_async();
     let (message_sender, mut message_receiver) = channel(64);
     let cancel = CancellationToken::new();

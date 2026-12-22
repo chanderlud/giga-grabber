@@ -8,15 +8,16 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
-use tokio::fs::{create_dir_all, metadata, rename, try_exists};
+use tokio::fs::{create_dir_all, metadata, remove_file, rename, try_exists};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio::time::{Instant, sleep};
 use tokio::{select, spawn};
 use tokio_util::sync::CancellationToken;
 
+mod file_mac;
 pub(crate) mod mega_client;
 mod pool;
 pub(crate) use pool::WorkerPool;
@@ -40,6 +41,7 @@ pub(crate) struct Download {
     retries: Arc<AtomicU32>,
     requests: Arc<AtomicUsize>,
     last_failure: Arc<Mutex<Option<FailedAttempt>>>,
+    restarted: Arc<AtomicBool>,
 }
 
 /// When and why the latest attempt failed.
@@ -56,6 +58,8 @@ pub(crate) enum TransferOutcome {
     Cancelled,
     /// Every allowed attempt failed. Holds the reason for the last one.
     Failed(String),
+    /// The data does not match MEGA's checksum. Holds the path it was saved to.
+    Unverified(PathBuf),
 }
 
 impl Download {
@@ -72,6 +76,7 @@ impl Download {
             retries: Default::default(),
             requests: Default::default(),
             last_failure: Default::default(),
+            restarted: Default::default(),
         }
     }
 
@@ -105,6 +110,11 @@ impl Download {
 
     pub(crate) fn final_path(&self) -> PathBuf {
         self.destination_path().join(&self.file_name)
+    }
+
+    fn unverified_path(&self) -> PathBuf {
+        self.destination_path()
+            .join(format!("{}.unverified", self.file_name))
     }
 
     pub(crate) fn set_downloaded(&self, completed: u64) {
@@ -153,6 +163,12 @@ impl Download {
 
     pub(crate) fn cancel(&self) {
         self.stop.cancel();
+    }
+
+    /// Allows one automatic download from the start after a checksum mismatch,
+    /// so a file that never matches cannot use up the user's bandwidth.
+    fn claim_restart(&self) -> bool {
+        !self.restarted.swap(true, Ordering::Relaxed)
     }
 
     /// Counts an HTTP request made on behalf of this download.
@@ -255,6 +271,18 @@ impl fmt::Display for OutOfBandwidthError {
 
 impl Error for OutOfBandwidthError {}
 
+/// The complete partial file does not match the checksum in its key.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ChecksumMismatchError;
+
+impl fmt::Display for ChecksumMismatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("The downloaded data does not match MEGA's checksum.")
+    }
+}
+
+impl Error for ChecksumMismatchError {}
+
 pub(crate) trait DownloadDriver: Send + Sync + Clone + 'static {
     fn download_file(
         &self,
@@ -336,6 +364,16 @@ async fn report_failed_attempt(
         .await?;
     download_sender.send(download).await?;
     Ok(())
+}
+
+/// Removes the copy an earlier attempt left behind once a verified file replaces it.
+async fn remove_unverified_copy(download: &Download) {
+    let path = download.unverified_path();
+    if let Err(error) = remove_file(&path).await
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        error!("Error removing {path:?}: {error:?}");
+    }
 }
 
 /// Waits until a paused download is resumed or cancelled.
@@ -482,6 +520,7 @@ async fn worker<D: DownloadDriver>(
                         // mark the download complete before the final file exists.
                         match rename(&partial_path, download.final_path()).await {
                             Ok(()) => {
+                                remove_unverified_copy(&download).await;
                                 report_outcome(&runner, download, TransferOutcome::Completed).await?;
                             }
                             Err(error) => {
@@ -517,6 +556,22 @@ async fn worker<D: DownloadDriver>(
                             _ = wait_while_paused(&download) => (),
                         }
                         download_sender.send(download).await?;
+                    }
+                    Err(error) if error.downcast_ref::<ChecksumMismatchError>().is_some() => {
+                        let unverified_path = download.unverified_path();
+                        error!("Checksum mismatch, saving as {unverified_path:?}");
+                        match rename(&partial_path, &unverified_path).await {
+                            Ok(()) => {
+                                let outcome = TransferOutcome::Unverified(unverified_path);
+                                report_outcome(&runner, download, outcome).await?;
+                            }
+                            Err(error) => {
+                                let error = anyhow::Error::new(error)
+                                    .context(format!("Error renaming file {partial_path:?}"));
+                                report_failed_attempt(&runner, &download_sender, download, &error)
+                                    .await?;
+                            }
+                        }
                     }
                     Err(error) => {
                         report_failed_attempt(&runner, &download_sender, download, &error).await?;
@@ -649,5 +704,7 @@ pub(crate) mod fake {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod checksum_tests;
 #[cfg(test)]
 pub(crate) mod tests;

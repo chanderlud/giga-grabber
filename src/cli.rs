@@ -110,6 +110,7 @@ impl CliArgs {
 struct RunSummary {
     completed: usize,
     failed: Vec<String>,
+    unverified: Vec<String>,
     unfinished: usize,
 }
 
@@ -118,6 +119,7 @@ impl RunSummary {
         match outcome {
             TransferOutcome::Completed => self.completed += 1,
             TransferOutcome::Cancelled => self.unfinished += 1,
+            TransferOutcome::Unverified(path) => self.unverified.push(path.display().to_string()),
             TransferOutcome::Failed(reason) => self
                 .failed
                 .push(format!("{}: {reason}", download.final_path().display())),
@@ -125,13 +127,16 @@ impl RunSummary {
     }
 
     fn succeeded(&self) -> bool {
-        self.failed.is_empty() && self.unfinished == 0
+        self.failed.is_empty() && self.unverified.is_empty() && self.unfinished == 0
     }
 
     fn describe(&self) -> String {
         let mut parts = vec![format!("{} downloaded", self.completed)];
         if !self.failed.is_empty() {
             parts.push(format!("{} failed", self.failed.len()));
+        }
+        if !self.unverified.is_empty() {
+            parts.push(format!("{} unverified", self.unverified.len()));
         }
         if self.unfinished > 0 {
             parts.push(format!("{} unfinished", self.unfinished));
@@ -225,6 +230,9 @@ async fn run_cli(args: CliArgs) -> Result<bool> {
 
     for failure in &summary.failed {
         eprintln!("Failed: {failure}");
+    }
+    for path in &summary.unverified {
+        eprintln!("Checksum mismatch: saved as {path}");
     }
     println!("{}", summary.describe());
     Ok(summary.succeeded())
