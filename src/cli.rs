@@ -222,7 +222,7 @@ pub(crate) async fn run_cli(args: CliArgs) -> Result<()> {
                         format_size(download.node.size)
                     ));
                 }
-                SessionEvent::TransferTerminal(_) => {}
+                SessionEvent::TransferTerminal(..) => {}
                 SessionEvent::Error(err) => {
                     pb.println(format!("Error: {err}"));
                 }

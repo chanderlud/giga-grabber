@@ -118,8 +118,8 @@ impl Fixture {
             let message = next_message(&mut self.runner).await;
             for event in self.session.handle_runner_message(message) {
                 match event {
-                    SessionEvent::TransferTerminal(handle) => {
-                        assert_eq!(handle, transfer.handle);
+                    SessionEvent::TransferTerminal(download, _) => {
+                        assert_eq!(download.node.handle, transfer.handle);
                         return;
                     }
                     SessionEvent::TransferActive(_) => (),

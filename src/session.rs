@@ -1,6 +1,8 @@
 use crate::WorkerHandle;
 use crate::config::Config;
-use crate::worker::{Download, DownloadDriver, RunnerMessage, WorkerPool, spawn_workers};
+use crate::worker::{
+    Download, DownloadDriver, RunnerMessage, TransferOutcome, WorkerPool, spawn_workers,
+};
 use anyhow::Context;
 use log::error;
 use std::collections::{HashMap, HashSet};
@@ -12,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Debug, Clone)]
 pub(crate) enum SessionEvent {
     TransferActive(Box<Download>),
-    TransferTerminal(String),
+    TransferTerminal(Box<Download>, TransferOutcome),
     Error(String),
     OutOfBandwidth(String),
     Drained,
@@ -141,10 +143,14 @@ impl<D: DownloadDriver> TransferSession<D> {
                     .or_insert_with(|| Download::clone(&download));
                 events.push(SessionEvent::TransferActive(download));
             }
-            RunnerMessage::Inactive { session_id, handle } if session_id == self.id => {
+            RunnerMessage::Inactive {
+                session_id,
+                handle,
+                outcome,
+            } if session_id == self.id => {
                 self.active_handles.remove(&handle);
-                if self.transfers.remove(&handle).is_some() {
-                    events.push(SessionEvent::TransferTerminal(handle));
+                if let Some(download) = self.transfers.remove(&handle) {
+                    events.push(SessionEvent::TransferTerminal(Box::new(download), outcome));
                 }
                 if self.transfers.is_empty() {
                     events.push(SessionEvent::Drained);
@@ -253,10 +259,12 @@ impl WorkerState {
 mod limits_tests;
 #[cfg(test)]
 mod naming_tests;
+#[cfg(test)]
+mod outcome_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionEvent, TransferSession};
+    use super::{SessionEvent, TransferOutcome, TransferSession};
     use crate::config::Config;
     use crate::worker::fake::{DriverAction, FakeDriver};
     use crate::worker::tests::{
@@ -396,6 +404,7 @@ mod tests {
         let stale_inactive = session.handle_runner_message(RunnerMessage::Inactive {
             session_id: 0,
             handle: download.node.handle.clone(),
+            outcome: TransferOutcome::Completed,
         });
         let stale_error = session.handle_runner_message(RunnerMessage::Error {
             session_id: 0,
@@ -619,7 +628,7 @@ mod tests {
         let waiting_dir = temp.path().join("retry");
         let first = make_download("active.zip", 1024, temp.path().to_owned());
         let retry = make_download("index.txt", 1024, waiting_dir.clone());
-        retry.set_retried().await;
+        retry.record_failure("connection reset".to_string()).await;
         let driver = make_driver(vec![DriverAction::Hang, DriverAction::Complete]);
         let config = Config {
             max_workers: 2,

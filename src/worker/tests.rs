@@ -1,5 +1,5 @@
 use super::fake::{DriverAction, FakeDriver};
-use super::{Download, PauseState, RunnerMessage, WorkerPool, spawn_workers};
+use super::{Download, PauseState, RunnerMessage, TransferOutcome, WorkerPool, spawn_workers};
 use crate::MegaFile;
 use crate::config::Config;
 use crate::mega_client::{MegaClient, Node};
@@ -687,8 +687,13 @@ async fn test_cancel_before_active() {
         .send(download)
         .await
         .expect("enqueue download");
-    sleep(Duration::from_millis(150)).await;
-    assert!(message_receiver.try_recv().is_err());
+    assert!(matches!(
+        next_message(&mut message_receiver).await,
+        RunnerMessage::Inactive {
+            outcome: TransferOutcome::Cancelled,
+            ..
+        }
+    ));
     assert_eq!(driver.call_count(), 0);
 
     cancel.cancel();

@@ -568,9 +568,10 @@ impl App {
                     SessionEvent::TransferActive(download) => {
                         self.home.add_active_download(*download);
                     }
-                    SessionEvent::TransferTerminal(id) => {
-                        self.home.remove_active_download(&id);
-                        self.download_records.remove(&id);
+                    SessionEvent::TransferTerminal(download, _) => {
+                        let handle = &download.node.handle;
+                        self.home.remove_active_download(handle);
+                        self.download_records.remove(handle);
                     }
                     SessionEvent::Error(error) => {
                         self.home.add_error(error);
