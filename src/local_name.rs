@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path};
 
-/// Longest path component on every supported file system. Unix counts bytes
-/// and Windows counts UTF-16 units.
+/// Longest path component on every supported file system. Linux counts bytes,
+/// while Windows and macOS count UTF-16 units.
 const MAX_COMPONENT_LENGTH: usize = 255;
 /// Room kept for a number such as " (12)" plus the longest working extension,
 /// ".unverified".
@@ -23,14 +23,17 @@ const RESERVED_WINDOWS_NAMES: [&str; 30] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Platform {
-    Unix,
+    Linux,
+    MacOs,
     Windows,
 }
 
 const CURRENT_PLATFORM: Platform = if cfg!(windows) {
     Platform::Windows
+} else if cfg!(target_os = "macos") {
+    Platform::MacOs
 } else {
-    Platform::Unix
+    Platform::Linux
 };
 
 /// Converts one MEGA file or folder name into exactly one path component.
@@ -129,16 +132,14 @@ fn local_name_for(name: &str, platform: Platform) -> String {
 }
 
 fn is_allowed(character: char, platform: Platform) -> bool {
-    match platform {
-        Platform::Unix => !matches!(character, '/' | '\0'),
-        Platform::Windows => {
-            !character.is_control()
-                && !matches!(
-                    character,
-                    '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*'
-                )
-        }
+    // Direction overrides can make "photo\u{202e}gpj.exe" look like "photoexe.jpg".
+    let is_direction_override =
+        matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    if character == '/' || character.is_control() || is_direction_override {
+        return false;
     }
+    platform != Platform::Windows
+        || !matches!(character, '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
 }
 
 fn is_reserved_on_windows(name: &str) -> bool {
@@ -167,8 +168,8 @@ fn shorten(name: &str, platform: Platform) -> String {
     let mut shortened = String::new();
     for character in stem.chars() {
         let character_length = match platform {
-            Platform::Unix => character.len_utf8(),
-            Platform::Windows => character.len_utf16(),
+            Platform::Linux => character.len_utf8(),
+            Platform::MacOs | Platform::Windows => character.len_utf16(),
         };
         if character_length > remaining {
             break;
@@ -182,8 +183,8 @@ fn shorten(name: &str, platform: Platform) -> String {
 
 fn length(name: &str, platform: Platform) -> usize {
     match platform {
-        Platform::Unix => name.len(),
-        Platform::Windows => name.encode_utf16().count(),
+        Platform::Linux => name.len(),
+        Platform::MacOs | Platform::Windows => name.encode_utf16().count(),
     }
 }
 
@@ -203,12 +204,15 @@ mod tests {
     };
     use std::path::Path;
 
+    const ALL_PLATFORMS: [Platform; 3] = [Platform::Linux, Platform::MacOs, Platform::Windows];
+
     #[test]
     fn ordinary_names_are_unchanged() {
-        for platform in [Platform::Unix, Platform::Windows] {
+        for platform in ALL_PLATFORMS {
             for name in [
                 "Lecture 01 – Introducción.mp4",
                 "日本語の資料.pdf",
+                "\u{200f}שלום.txt",
                 ".profile",
                 "archive.tar.gz",
                 "..hidden",
@@ -230,7 +234,7 @@ mod tests {
             "nul\0byte",
             "/",
         ];
-        for platform in [Platform::Unix, Platform::Windows] {
+        for platform in ALL_PLATFORMS {
             for name in hostile {
                 let local = local_name_for(name, platform);
                 let path = Path::new(&local);
@@ -262,12 +266,50 @@ mod tests {
     #[test]
     fn unix_keeps_characters_that_only_windows_forbids() {
         let name = r"Q&A: part\1? .";
-        assert_eq!(local_name_for(name, Platform::Unix), name);
+        assert_eq!(local_name_for(name, Platform::Linux), name);
+    }
+
+    #[test]
+    fn invisible_characters_cannot_disguise_a_name() {
+        for platform in ALL_PLATFORMS {
+            assert_eq!(
+                local_name_for("photo\u{202e}gpj.exe", platform),
+                "photo_gpj.exe"
+            );
+            assert_eq!(
+                local_name_for("two\nlines\u{1b}[2J.txt", platform),
+                "two_lines_[2J.txt"
+            );
+        }
+    }
+
+    #[test]
+    fn wide_characters_are_counted_the_way_the_file_system_does() {
+        // 200 UTF-16 units, but 592 bytes.
+        let name = format!("{}.mkv", "録".repeat(196));
+        assert_eq!(local_name_for(&name, Platform::MacOs), name);
+        assert_eq!(local_name_for(&name, Platform::Windows), name);
+        assert!(local_name_for(&name, Platform::Linux).len() <= MAX_NAME_LENGTH);
+    }
+
+    #[test]
+    fn working_extensions_are_reserved_for_the_app() {
+        for platform in ALL_PLATFORMS {
+            assert_eq!(
+                local_name_for("take.wav.partial", platform),
+                "take.wav.partial_"
+            );
+            assert_eq!(
+                local_name_for("take.wav.UNVERIFIED", platform),
+                "take.wav.UNVERIFIED_"
+            );
+            assert_eq!(local_name_for("partial", platform), "partial");
+        }
     }
 
     #[test]
     fn long_names_are_cut_between_characters_and_keep_their_extension() {
-        for platform in [Platform::Unix, Platform::Windows] {
+        for platform in ALL_PLATFORMS {
             for letter in ["a", "é", "🎬"] {
                 let name = format!("{}.mkv", letter.repeat(300));
                 let local = local_name_for(&name, platform);
