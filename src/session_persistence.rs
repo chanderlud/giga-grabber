@@ -1,3 +1,4 @@
+use crate::local_name::is_contained;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
@@ -48,7 +49,21 @@ pub(crate) struct DownloadSessionRecord {
     pub(crate) source_url: String,
     pub(crate) node_handle: String,
     pub(crate) destination_dir: PathBuf,
+    /// Name on disk. Missing in records written before 1.4.4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) file_name: Option<String>,
     pub(crate) expected_size: u64,
+}
+
+impl DownloadSessionRecord {
+    /// Whether this record saves its file inside the download folder.
+    pub(crate) fn is_contained(&self) -> bool {
+        let has_safe_name = self.file_name.as_deref().is_none_or(|name| {
+            let path = Path::new(name);
+            is_contained(path) && path.components().count() == 1
+        });
+        has_safe_name && is_contained(&self.destination_dir)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -258,7 +273,44 @@ mod tests {
             source_url: "https://mega.nz/file/example#key".to_string(),
             node_handle: "node-handle".to_string(),
             destination_dir: PathBuf::from("downloads/2026"),
+            file_name: Some("report (1).pdf".to_string()),
             expected_size: 42,
+        }
+    }
+
+    #[test]
+    fn records_written_by_1_4_3_still_load() {
+        let temp = TempDir::new().expect("temp dir");
+        let path = temp.path().join(SESSION_PATH);
+        std::fs::write(
+            &path,
+            r#"{"version":1,"records":[{"source_url":"https://mega.nz/file/example#key","node_handle":"node-handle","destination_dir":"downloads/2026","expected_size":42}]}"#,
+        )
+        .expect("write 1.4.3 session");
+
+        let expected = DownloadSessionRecord {
+            file_name: None,
+            ..record()
+        };
+        assert_eq!(load_from(&path).expect("load session"), [expected]);
+    }
+
+    #[test]
+    fn records_outside_the_download_folder_are_recognized() {
+        assert!(record().is_contained());
+        for (folder, file_name) in [
+            ("../../.config/autostart", None),
+            ("/etc", None),
+            ("Courses", Some("../job.desktop")),
+            ("Courses", Some("nested/file.txt")),
+            ("Courses", Some("")),
+        ] {
+            let record = DownloadSessionRecord {
+                destination_dir: PathBuf::from(folder),
+                file_name: file_name.map(str::to_string),
+                ..record()
+            };
+            assert!(!record.is_contained(), "{folder} {file_name:?}");
         }
     }
 

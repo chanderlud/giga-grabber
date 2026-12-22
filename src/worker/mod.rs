@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::worker::mega_client::MegaClient;
+use crate::worker::mega_client::{MegaClient, Node};
 use crate::{MegaFile, WorkerHandle};
 use log::error;
 use std::error::Error;
@@ -8,15 +8,16 @@ use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
-use tokio::fs::{create_dir_all, metadata, rename, try_exists};
+use tokio::fs::{create_dir_all, metadata, remove_file, rename, try_exists};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio::time::{Instant, sleep};
 use tokio::{select, spawn};
 use tokio_util::sync::CancellationToken;
 
+mod file_mac;
 pub(crate) mod mega_client;
 mod pool;
 pub(crate) use pool::WorkerPool;
@@ -30,30 +31,71 @@ pub(crate) enum PauseState {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Download {
-    pub(crate) node: crate::mega_client::Node,
+    pub(crate) node: Node,
     pub(crate) file_path: PathBuf,
+    pub(crate) file_name: String,
     pub(crate) downloaded: Arc<AtomicUsize>,
     start: Arc<RwLock<Option<Instant>>>,
     pub(crate) stop: CancellationToken,
     pause_state: Arc<watch::Sender<PauseState>>,
     retries: Arc<AtomicU32>,
     requests: Arc<AtomicUsize>,
-    last_tried_at: Arc<Mutex<Option<Instant>>>,
+    last_failure: Arc<Mutex<Option<FailedAttempt>>>,
+    restarted: Arc<AtomicBool>,
+}
+
+/// When and why the latest attempt failed.
+#[derive(Debug, Clone)]
+struct FailedAttempt {
+    at: Instant,
+    reason: String,
+}
+
+/// How a download ended. Every accepted download ends exactly once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TransferOutcome {
+    Completed,
+    Cancelled,
+    /// Every allowed attempt failed. Holds the reason for the last one.
+    Failed(String),
+    /// The data does not match MEGA's checksum. Holds the path it was saved to.
+    Unverified(PathBuf),
 }
 
 impl Download {
     pub(crate) fn new(file: &MegaFile) -> Self {
+        Self::for_path(
+            file.node.clone(),
+            file.file_path.clone(),
+            file.file_name.clone(),
+        )
+    }
+
+    /// Creates a new download of the same file to the same path, with all
+    /// retries available again.
+    #[cfg(feature = "gui")]
+    pub(crate) fn retry(&self) -> Self {
+        Self::for_path(
+            self.node.clone(),
+            self.file_path.clone(),
+            self.file_name.clone(),
+        )
+    }
+
+    fn for_path(node: Node, file_path: PathBuf, file_name: String) -> Self {
         let (pause_state, _) = watch::channel(PauseState::Running);
         Self {
-            node: file.node.clone(),
-            file_path: file.file_path.clone(),
+            node,
+            file_path,
+            file_name,
             downloaded: Default::default(),
             start: Default::default(),
             stop: Default::default(),
             pause_state: Arc::new(pause_state),
             retries: Default::default(),
             requests: Default::default(),
-            last_tried_at: Default::default(),
+            last_failure: Default::default(),
+            restarted: Default::default(),
         }
     }
 
@@ -82,11 +124,16 @@ impl Download {
 
     fn partial_path(&self) -> PathBuf {
         self.destination_path()
-            .join(format!("{}.partial", self.node.name))
+            .join(format!("{}.partial", self.file_name))
     }
 
-    fn final_path(&self) -> PathBuf {
-        self.destination_path().join(&self.node.name)
+    pub(crate) fn final_path(&self) -> PathBuf {
+        self.destination_path().join(&self.file_name)
+    }
+
+    fn unverified_path(&self) -> PathBuf {
+        self.destination_path()
+            .join(format!("{}.unverified", self.file_name))
     }
 
     pub(crate) fn set_downloaded(&self, completed: u64) {
@@ -100,9 +147,12 @@ impl Download {
         self.start.write().await.replace(Instant::now());
     }
 
-    pub(crate) async fn set_retried(&self) {
+    pub(crate) async fn record_failure(&self, reason: String) {
         self.retries.fetch_add(1, Ordering::Relaxed);
-        self.last_tried_at.lock().await.replace(Instant::now());
+        self.last_failure.lock().await.replace(FailedAttempt {
+            at: Instant::now(),
+            reason,
+        });
     }
 
     #[cfg(feature = "gui")]
@@ -132,6 +182,12 @@ impl Download {
 
     pub(crate) fn cancel(&self) {
         self.stop.cancel();
+    }
+
+    /// Allows one automatic download from the start after a checksum mismatch,
+    /// so a file that never matches cannot use up the user's bandwidth.
+    fn claim_restart(&self) -> bool {
+        !self.restarted.swap(true, Ordering::Relaxed)
     }
 
     /// Counts an HTTP request made on behalf of this download.
@@ -194,12 +250,13 @@ pub(crate) enum RunnerMessage {
     /// notifies UI that this download has become active
     Active {
         session_id: u64,
-        download: Download,
+        download: Box<Download>,
     },
     /// notifies the UI that this download is finished
     Inactive {
         session_id: u64,
         handle: String,
+        outcome: TransferOutcome,
     },
     /// notifies the UI when non-critical errors bubble up
     Error {
@@ -232,6 +289,18 @@ impl fmt::Display for OutOfBandwidthError {
 }
 
 impl Error for OutOfBandwidthError {}
+
+/// The complete partial file does not match the checksum in its key.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ChecksumMismatchError;
+
+impl fmt::Display for ChecksumMismatchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("The downloaded data does not match MEGA's checksum.")
+    }
+}
+
+impl Error for ChecksumMismatchError {}
 
 pub(crate) trait DownloadDriver: Send + Sync + Clone + 'static {
     fn download_file(
@@ -273,6 +342,76 @@ pub(crate) fn spawn_workers<D: DownloadDriver>(
         .collect()
 }
 
+/// Creates the folder for a download. Returns true when its final file is
+/// already there.
+async fn prepare_destination(download: &Download) -> io::Result<bool> {
+    create_dir_all(download.destination_path()).await?;
+    try_exists(download.final_path()).await
+}
+
+/// Reports the one result every accepted download ends with.
+async fn report_outcome(
+    (message_sender, session_id): &RunnerChannel,
+    download: Download,
+    outcome: TransferOutcome,
+) -> anyhow::Result<()> {
+    message_sender
+        .send(RunnerMessage::Inactive {
+            session_id: *session_id,
+            handle: download.node.handle,
+            outcome,
+        })
+        .await?;
+    Ok(())
+}
+
+/// Reports a failed attempt and puts the download back in the queue, where the
+/// retry policy decides what happens to it.
+async fn report_failed_attempt(
+    (message_sender, session_id): &RunnerChannel,
+    download_sender: &kanal::AsyncSender<Download>,
+    download: Download,
+    error: &anyhow::Error,
+) -> anyhow::Result<()> {
+    error!("Error downloading file: {error:?}");
+    // The alternate format includes the underlying cause.
+    let reason = format!("{error:#}");
+    download.record_failure(reason.clone()).await;
+    message_sender
+        .send(RunnerMessage::Error {
+            session_id: *session_id,
+            error: reason,
+        })
+        .await?;
+    download_sender.send(download).await?;
+    Ok(())
+}
+
+/// Removes the copy an earlier attempt left behind once a verified file replaces it.
+async fn remove_unverified_copy(download: &Download) {
+    let path = download.unverified_path();
+    if let Err(error) = remove_file(&path).await
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        error!("Error removing {path:?}: {error:?}");
+    }
+}
+
+/// Waits until a paused download is resumed or cancelled.
+async fn wait_while_paused(download: &Download) {
+    let mut pause_receiver = download.pause_receiver();
+    while *pause_receiver.borrow_and_update() != PauseState::Running {
+        select! {
+            _ = download.stop.cancelled() => return,
+            result = pause_receiver.changed() => {
+                if result.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// downloads one file at a time from the channel
 /// may be canceled at any time by the token
 async fn worker<D: DownloadDriver>(
@@ -282,41 +421,33 @@ async fn worker<D: DownloadDriver>(
     runner: RunnerChannel,
     cancellation_token: CancellationToken,
 ) -> anyhow::Result<()> {
-    let (message_sender, session_id) = runner;
-
-    'worker: loop {
+    // Errors returned with `?` below only come from closed channels, which
+    // means the session is gone. Anything that goes wrong with one download is
+    // reported for that download so the session can still finish.
+    loop {
         select! {
             _ = cancellation_token.cancelled() => break,
             Ok(download) = receiver.recv() => {
                 if download.stop.is_cancelled() {
-                    // If this task had already become active in a prior attempt, emit
-                    // Inactive once so UI/CLI state does not keep a stale active entry.
-                    if download.start.read().await.is_some() {
-                        message_sender
-                            .send(RunnerMessage::Inactive {
-                                session_id,
-                                handle: download.node.handle.clone(),
-                            })
-                            .await?;
-                    }
+                    report_outcome(&runner, download, TransferOutcome::Cancelled).await?;
                     continue;
                 }
 
                 if download.mark_paused_if_requested() {
                     select! {
                         _ = cancellation_token.cancelled() => break,
-                        _ = download.stop.cancelled() => continue,
+                        _ = download.stop.cancelled() => (),
                         _ = sleep(Duration::from_millis(10)) => (),
                     }
                     download_sender.send(download).await?;
                     continue;
                 }
 
-                let since_last_retry = download.last_tried_at.lock().await.as_ref().map(|i| i.elapsed());
-                let retry_policy = if let Some(elapsed) = since_last_retry {
+                let last_failure = download.last_failure.lock().await.clone();
+                let retry_policy = if let Some(failure) = last_failure {
                     let config = pool.config();
                     let retries = download.retries.load(Ordering::Relaxed);
-                    match retry_decision(elapsed, retries, &config) {
+                    match retry_decision(failure.at.elapsed(), retries, &config) {
                         RetryDecision::Wait => {
                              // avoid hammering workers with the same task
                             if download_sender.len() < config.max_workers_bounded() {
@@ -329,22 +460,18 @@ async fn worker<D: DownloadDriver>(
                         RetryDecision::TryNow => Some(config),
                         RetryDecision::GiveUp => {
                             // report the error to the UI
+                            let (message_sender, session_id) = &runner;
                             message_sender
                                 .send(RunnerMessage::Error {
-                                    session_id,
+                                    session_id: *session_id,
                                     error: format!(
                                         "Max retries reached for {}",
                                         download.node.name
                                     ),
                                 })
                                 .await?;
-                            // report as Inactive to help CLI track completion
-                            message_sender
-                                .send(RunnerMessage::Inactive {
-                                    session_id,
-                                    handle: download.node.handle,
-                                })
-                                .await?;
+                            let outcome = TransferOutcome::Failed(failure.reason);
+                            report_outcome(&runner, download, outcome).await?;
                             continue;
                         }
                     }
@@ -352,30 +479,29 @@ async fn worker<D: DownloadDriver>(
                     None
                 };
 
-                // create file path for the node
-                let file_path = download.destination_path();
-                // create folders if needed
-                create_dir_all(&file_path).await?;
-
-                // full file path to partial file
-                let partial_path = download.partial_path();
-                // full path to final destination
-                let full_path = download.final_path();
-                // this download is already complete
-                if try_exists(&full_path).await? {
-                    // report as Inactive to help CLI track completion
-                    message_sender
-                        .send(RunnerMessage::Inactive {
-                            session_id,
-                            handle: download.node.handle,
-                        })
-                        .await?;
-                    continue;
+                match prepare_destination(&download).await {
+                    Ok(false) => (),
+                    // this download is already complete
+                    Ok(true) => {
+                        report_outcome(&runner, download, TransferOutcome::Completed).await?;
+                        continue;
+                    }
+                    Err(error) => {
+                        let error = anyhow::Error::new(error).context(format!(
+                            "Cannot save to {}",
+                            download.destination_path().display()
+                        ));
+                        report_failed_attempt(&runner, &download_sender, download, &error).await?;
+                        continue;
+                    }
                 }
 
                 let (client, _permit) = select! {
                     _ = cancellation_token.cancelled() => break,
-                    _ = download.stop.cancelled() => continue,
+                    _ = download.stop.cancelled() => {
+                        report_outcome(&runner, download, TransferOutcome::Cancelled).await?;
+                        continue;
+                    }
                     admitted = pool.acquire(download.node.size) => admitted,
                 };
 
@@ -388,136 +514,90 @@ async fn worker<D: DownloadDriver>(
                 // mark the download as started
                 download.start().await;
                 // alert the UI of the change
+                let (message_sender, session_id) = &runner;
                 message_sender
                     .send(RunnerMessage::Active {
-                        session_id,
-                        download: download.clone(),
+                        session_id: *session_id,
+                        download: Box::new(download.clone()),
                     })
                     .await?;
 
-                select! {
+                let partial_path = download.partial_path();
+                let result = select! {
                     // abort entire worker when canceled
                     _ = cancellation_token.cancelled() => break,
                     // abort download when individually stopped
-                    _ = download.stop.cancelled() => (),
-                    result = client.download_file(&download, &partial_path) => {
-                        match result {
-                            // the partial file now contains the full contents of the download
-                            Ok(true) => {
-                                if let Err(error) = rename(&partial_path, full_path).await {
-                                    error!("Error renaming file: {error:?}");
-                                    // treat rename failures as retryable errors so we do not
-                                    // mark the download complete before the final file exists.
-                                    download.set_retried().await;
-                                    message_sender
-                                        .send(RunnerMessage::Error {
-                                            session_id,
-                                            error: format!(
-                                                "Error renaming file {partial_path:?}: {error:?}"
-                                            ),
-                                        })
-                                        .await?;
-                                    // requeue download
-                                    download_sender.send(download).await?;
-                                    continue;
-                                }
-                            }
-                            // the download has been paused
-                            Ok(false) => {
-                                // wait for download to unpause
-                                // respect cancellation & stops
-                                let mut pause_receiver = download.pause_receiver();
-                                loop {
-                                    if *pause_receiver.borrow() == PauseState::Running {
-                                        break;
-                                    }
+                    _ = download.stop.cancelled() => {
+                        report_outcome(&runner, download, TransferOutcome::Cancelled).await?;
+                        continue;
+                    }
+                    result = client.download_file(&download, &partial_path) => result,
+                };
 
-                                    select! {
-                                        _ = cancellation_token.cancelled() => break 'worker,
-                                        _ = download.stop.cancelled() => {
-                                            message_sender
-                                                .send(RunnerMessage::Inactive {
-                                                    session_id,
-                                                    handle: download.node.handle.clone(),
-                                                })
-                                                .await?;
-                                            continue 'worker;
-                                        }
-                                        result = pause_receiver.changed() => {
-                                            if result.is_err() {
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                                // requeue download
-                                download_sender.send(download).await?;
-                                continue;
+                match result {
+                    // the partial file now contains the full contents of the download
+                    Ok(true) => {
+                        // treat rename failures as retryable errors so we do not
+                        // mark the download complete before the final file exists.
+                        match rename(&partial_path, download.final_path()).await {
+                            Ok(()) => {
+                                remove_unverified_copy(&download).await;
+                                report_outcome(&runner, download, TransferOutcome::Completed).await?;
                             }
                             Err(error) => {
-                                error!("Error downloading file: {error:?}");
-                                if error.downcast_ref::<OutOfBandwidthError>().is_some() {
-                                    download.pause();
-                                    download.mark_paused_if_requested();
-                                    message_sender
-                                        .send(RunnerMessage::OutOfBandwidth {
-                                            session_id,
-                                            error: error.to_string(),
-                                        })
-                                        .await?;
-
-                                    let mut pause_receiver = download.pause_receiver();
-                                    loop {
-                                        if *pause_receiver.borrow() == PauseState::Running {
-                                            break;
-                                        }
-
-                                        select! {
-                                            _ = cancellation_token.cancelled() => break 'worker,
-                                            _ = download.stop.cancelled() => {
-                                                message_sender
-                                                    .send(RunnerMessage::Inactive {
-                                                        session_id,
-                                                        handle: download.node.handle.clone(),
-                                                    })
-                                                    .await?;
-                                                continue 'worker;
-                                            }
-                                            result = pause_receiver.changed() => {
-                                                if result.is_err() {
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    download_sender.send(download).await?;
-                                    continue;
-                                }
-                                // keep track of per-download retries
-                                download.set_retried().await;
-                                // report error to UI
-                                message_sender
-                                    .send(RunnerMessage::Error {
-                                        session_id,
-                                        error: error.to_string(),
-                                    })
+                                let error = anyhow::Error::new(error)
+                                    .context(format!("Error renaming file {partial_path:?}"));
+                                report_failed_attempt(&runner, &download_sender, download, &error)
                                     .await?;
-                                // requeue download
-                                download_sender.send(download).await?;
-                                continue;
                             }
                         }
                     }
-                }
+                    // the download has been paused
+                    Ok(false) => {
+                        select! {
+                            _ = cancellation_token.cancelled() => break,
+                            _ = wait_while_paused(&download) => (),
+                        }
+                        // requeue download, which also reports a cancellation
+                        download_sender.send(download).await?;
+                    }
+                    Err(error) if error.downcast_ref::<OutOfBandwidthError>().is_some() => {
+                        error!("Error downloading file: {error:?}");
+                        download.pause();
+                        download.mark_paused_if_requested();
+                        message_sender
+                            .send(RunnerMessage::OutOfBandwidth {
+                                session_id: *session_id,
+                                error: error.to_string(),
+                            })
+                            .await?;
 
-                // in every case, we want the UI to mark this download inactive
-                message_sender
-                    .send(RunnerMessage::Inactive {
-                        session_id,
-                        handle: download.node.handle,
-                    })
-                    .await?
+                        select! {
+                            _ = cancellation_token.cancelled() => break,
+                            _ = wait_while_paused(&download) => (),
+                        }
+                        download_sender.send(download).await?;
+                    }
+                    Err(error) if error.downcast_ref::<ChecksumMismatchError>().is_some() => {
+                        let unverified_path = download.unverified_path();
+                        error!("Checksum mismatch, saving as {unverified_path:?}");
+                        match rename(&partial_path, &unverified_path).await {
+                            Ok(()) => {
+                                let outcome = TransferOutcome::Unverified(unverified_path);
+                                report_outcome(&runner, download, outcome).await?;
+                            }
+                            Err(error) => {
+                                let error = anyhow::Error::new(error)
+                                    .context(format!("Error renaming file {partial_path:?}"));
+                                report_failed_attempt(&runner, &download_sender, download, &error)
+                                    .await?;
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        report_failed_attempt(&runner, &download_sender, download, &error).await?;
+                    }
+                }
             }
             else => break,
         }
@@ -572,6 +652,7 @@ pub(crate) mod fake {
         Pause,
         PauseThenQuickResume,
         Fail(String),
+        OutOfBandwidth,
         Hang,
     }
 
@@ -622,6 +703,7 @@ pub(crate) mod fake {
                     Ok(false)
                 }
                 DriverAction::Fail(message) => Err(anyhow!(message)),
+                DriverAction::OutOfBandwidth => Err(super::OutOfBandwidthError.into()),
                 DriverAction::Hang => loop {
                     if download.stop.is_cancelled() {
                         return Ok(true);
@@ -643,5 +725,7 @@ pub(crate) mod fake {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod checksum_tests;
 #[cfg(test)]
 pub(crate) mod tests;

@@ -1,10 +1,14 @@
 use crate::config::Config;
 use crate::mega_client::NodeKind;
 use crate::worker::mega_client::mega_builder;
-use crate::{Download, RunnerMessage, SessionEvent, TransferSession, format_size, get_files};
-use anyhow::{Context, Result};
+use crate::{
+    Download, DownloadDriver, ProxyMode, RunnerMessage, SessionEvent, TransferOutcome,
+    TransferSession, build_file_tree, format_size,
+};
+use anyhow::{Context, Result, bail};
 use clap::Parser;
 use indicatif::{ProgressBar, ProgressStyle};
+use log::error;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::sync::mpsc::channel;
@@ -50,13 +54,13 @@ pub(crate) struct CliArgs {
     #[arg(long, help = "Minimum retry delay in seconds (default: 10)")]
     pub(crate) min_retry_delay: Option<u64>,
 
-    /// Proxy mode: none, single, or random (default: none)
+    /// Proxy mode: none, single, or random (default: chosen from --proxies)
     #[arg(
         long,
         value_enum,
-        help = "Proxy mode: none, single, or random (default: none)"
+        help = "Proxy mode: none, single, or random (default: single for one proxy, random for several)"
     )]
-    pub(crate) proxy_mode: Option<crate::ProxyMode>,
+    pub(crate) proxy_mode: Option<ProxyMode>,
 
     /// Proxy URL (can be specified multiple times for random mode)
     #[arg(
@@ -85,6 +89,60 @@ impl CliArgs {
             .map(|p| url::Url::parse(p).with_context(|| format!("Invalid proxy URL: {p}")))
             .collect()
     }
+
+    /// Proxies given without a mode are used, so traffic never goes out
+    /// directly when the user asked for a proxy.
+    fn selected_proxy_mode(&self) -> Result<ProxyMode> {
+        match (self.proxy_mode, self.proxies.len()) {
+            (Some(ProxyMode::None), 1..) => {
+                bail!("--proxies cannot be combined with --proxy-mode none")
+            }
+            (Some(proxy_mode), _) => Ok(proxy_mode),
+            (None, 0) => Ok(ProxyMode::None),
+            (None, 1) => Ok(ProxyMode::Single),
+            (None, _) => Ok(ProxyMode::Random),
+        }
+    }
+}
+
+/// What happened to the files of one CLI run.
+#[derive(Debug, Default)]
+struct RunSummary {
+    completed: usize,
+    failed: Vec<String>,
+    unverified: Vec<String>,
+    unfinished: usize,
+}
+
+impl RunSummary {
+    fn record(&mut self, download: &Download, outcome: TransferOutcome) {
+        match outcome {
+            TransferOutcome::Completed => self.completed += 1,
+            TransferOutcome::Cancelled => self.unfinished += 1,
+            TransferOutcome::Unverified(path) => self.unverified.push(path.display().to_string()),
+            TransferOutcome::Failed(reason) => self
+                .failed
+                .push(format!("{}: {reason}", download.final_path().display())),
+        }
+    }
+
+    fn succeeded(&self) -> bool {
+        self.failed.is_empty() && self.unverified.is_empty() && self.unfinished == 0
+    }
+
+    fn describe(&self) -> String {
+        let mut parts = vec![format!("{} downloaded", self.completed)];
+        if !self.failed.is_empty() {
+            parts.push(format!("{} failed", self.failed.len()));
+        }
+        if !self.unverified.is_empty() {
+            parts.push(format!("{} unverified", self.unverified.len()));
+        }
+        if self.unfinished > 0 {
+            parts.push(format!("{} unfinished", self.unfinished));
+        }
+        parts.join(", ")
+    }
 }
 
 fn merge_config_with_args(args: &CliArgs) -> Result<Config> {
@@ -108,9 +166,7 @@ fn merge_config_with_args(args: &CliArgs) -> Result<Config> {
     if let Some(min_retry_delay) = args.min_retry_delay_duration() {
         base_config.min_retry_delay = min_retry_delay;
     }
-    if let Some(proxy_mode) = args.proxy_mode {
-        base_config.proxy_mode = proxy_mode;
-    }
+    base_config.proxy_mode = args.selected_proxy_mode()?;
     if !args.proxies.is_empty() {
         base_config.proxies = args.parse_proxies()?;
     }
@@ -120,37 +176,75 @@ fn merge_config_with_args(args: &CliArgs) -> Result<Config> {
     Ok(base_config)
 }
 
+/// Runs the CLI and returns the exit code for the process. It is 0 only when
+/// every file was downloaded.
+pub(crate) fn main(args: CliArgs) -> i32 {
+    let runtime = tokio::runtime::Runtime::new().expect("Failed to create Tokio runtime");
+    match runtime.block_on(run_cli(args)) {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(error) => {
+            error!("CLI error: {error:?}");
+            eprintln!("Error: {error:#}");
+            1
+        }
+    }
+}
+
 /// Run a simple CLI download given a MEGA URL.
 /// This uses the same worker pipeline as the GUI and shows a progress bar.
-pub(crate) async fn run_cli(args: CliArgs) -> Result<()> {
+/// Returns whether every file was downloaded.
+async fn run_cli(args: CliArgs) -> Result<bool> {
     let config = merge_config_with_args(&args)?;
     let client = mega_builder(&config)?;
     let url = args.url.clone();
 
-    let (files, _) = get_files(client.clone(), url.clone(), 0)
+    let nodes = client
+        .fetch_public_nodes(&url)
         .await
-        .map_err(|_| anyhow::anyhow!("Failed to fetch files for URL: {url}"))?;
+        .with_context(|| format!("Failed to fetch files for URL: {url}"))?;
+    let files = build_file_tree(&nodes);
 
     // flatten all files
     let mut downloads: Vec<Download> = Vec::new();
-    let mut total_bytes: u64 = 0;
 
     for root in &files {
         for mf in root.iter() {
             if mf.node.kind == NodeKind::Folder {
                 continue;
             }
-            total_bytes += mf.node.size;
             downloads.push(Download::new(mf));
         }
     }
 
     if downloads.is_empty() {
         println!("No downloadable files found for URL: {url}");
-        return Ok(());
+        return Ok(true);
     }
 
-    let total_files = downloads.len();
+    println!(
+        "Starting download of {} file(s) from {url}",
+        downloads.len()
+    );
+    let summary = download_files(client, config, downloads).await?;
+
+    for failure in &summary.failed {
+        eprintln!("Failed: {failure}");
+    }
+    for path in &summary.unverified {
+        eprintln!("Checksum mismatch: saved as {path}");
+    }
+    println!("{}", summary.describe());
+    Ok(summary.succeeded())
+}
+
+/// Downloads every file with a progress bar and reports how each one ended.
+async fn download_files<D: DownloadDriver>(
+    client: D,
+    config: Config,
+    downloads: Vec<Download>,
+) -> Result<RunSummary> {
+    let total_bytes: u64 = downloads.iter().map(|download| download.node.size).sum();
 
     // progress bar
     let pb = if total_bytes > 0 {
@@ -173,13 +267,9 @@ pub(crate) async fn run_cli(args: CliArgs) -> Result<()> {
         )?);
     }
 
-    pb.println(format!(
-        "Starting download of {total_files} file(s) from {url}"
-    ));
-
     // channel for downloads and UI messages
     let (message_sender, mut message_receiver) = channel::<RunnerMessage>(100);
-    let mut session = TransferSession::new(client.clone(), config.clone());
+    let mut session = TransferSession::new(client, config);
     session.set_runner_sender(message_sender);
     session.add_downloads(downloads.clone())?;
 
@@ -208,7 +298,7 @@ pub(crate) async fn run_cli(args: CliArgs) -> Result<()> {
         }
     });
 
-    let mut out_of_bandwidth = false;
+    let mut summary = RunSummary::default();
     while let Some(msg) = message_receiver.recv().await {
         let events = session.handle_runner_message(msg);
         let mut drained = false;
@@ -222,13 +312,14 @@ pub(crate) async fn run_cli(args: CliArgs) -> Result<()> {
                         format_size(download.node.size)
                     ));
                 }
-                SessionEvent::TransferTerminal(_) => {}
+                SessionEvent::TransferTerminal(download, outcome) => {
+                    summary.record(&download, outcome);
+                }
                 SessionEvent::Error(err) => {
-                    pb.println(format!("Error: {err}"));
+                    pb.suspend(|| eprintln!("Error: {err}"));
                 }
                 SessionEvent::OutOfBandwidth(err) => {
-                    pb.println(format!("Error: {err}"));
-                    out_of_bandwidth = true;
+                    pb.suspend(|| eprintln!("Error: {err}"));
                     drained = true;
                 }
                 SessionEvent::Drained => {
@@ -248,13 +339,24 @@ pub(crate) async fn run_cli(args: CliArgs) -> Result<()> {
     }
     let _ = progress_task.await;
 
-    if out_of_bandwidth {
-        pb.finish_with_message("Downloads paused: MEGA is out of bandwidth");
-    } else if total_bytes > 0 {
-        pb.finish_with_message("Download complete");
+    // Other files may have finished while the bandwidth limit ended the run.
+    // Whatever the session still tracks was queued, running or paused.
+    while let Ok(message) = message_receiver.try_recv() {
+        for event in session.handle_runner_message(message) {
+            if let SessionEvent::TransferTerminal(download, outcome) = event {
+                summary.record(&download, outcome);
+            }
+        }
+    }
+    summary.unfinished += session.handles().len();
+    if summary.succeeded() {
+        pb.finish();
     } else {
-        pb.finish_with_message("Download(s) complete");
+        pb.abandon();
     }
 
-    Ok(())
+    Ok(summary)
 }
+
+#[cfg(test)]
+mod tests;

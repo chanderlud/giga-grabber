@@ -7,8 +7,8 @@ use crate::app::styles;
 use crate::config::DownloadsLayout;
 use iced::alignment::Vertical;
 use iced::widget::text::Wrapping;
-use iced::widget::{Row, container, progress_bar, space, text};
-use iced::{Alignment, Element, Length};
+use iced::widget::{Column, Row, button, container, progress_bar, space, text};
+use iced::{Alignment, Element, Length, Theme};
 use std::sync::atomic::Ordering;
 
 #[derive(Debug, Clone)]
@@ -16,6 +16,12 @@ pub(crate) enum Message {
     Pause(String),
     Resume(String),
     Cancel(String),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum StoppedMessage {
+    Retry(String),
+    Dismiss(String),
 }
 
 const PROGRESS_COLUMN_WIDTH: f32 = 80.0;
@@ -147,6 +153,56 @@ pub(crate) fn download_item<'a>(
     }
 
     row = row.push(space::horizontal().width(Length::Fixed(7_f32)));
+
+    container(row)
+        .style(styles::container::download_style(index))
+        .into()
+}
+
+/// A download that ended without a usable file. The status and its actions are
+/// always visible, whichever parts of the regular rows the layout hides.
+pub(crate) fn stopped_download_item<'a>(
+    download: &'a Download,
+    status: &'a str,
+    index: usize,
+    layout: &DownloadsLayout,
+) -> Element<'a, StoppedMessage> {
+    let density = Density::of(layout);
+    let id = download.node.handle.clone();
+
+    let status = container(
+        EllipsizedText::new(status)
+            .width(Length::Fill)
+            .size(density.size_text),
+    )
+    .style(|theme: &Theme| container::Style {
+        text_color: Some(theme.palette().danger),
+        ..Default::default()
+    });
+
+    let row = Row::new()
+        .width(Length::Fill)
+        .align_y(Alignment::Center)
+        .padding([4, 7])
+        .spacing(8)
+        .push(
+            Column::new()
+                .width(Length::Fill)
+                .push(EllipsizedText::new(&download.node.name).width(Length::Fill))
+                .push(status),
+        )
+        .push(
+            button(text("Retry").size(density.speed_text))
+                .padding([3, 10])
+                .style(styles::button::primary)
+                .on_press(StoppedMessage::Retry(id.clone())),
+        )
+        .push(icon_button(
+            X_ICON,
+            StoppedMessage::Dismiss(id),
+            styles::svg::primary_svg,
+            density.icon_size,
+        ));
 
     container(row)
         .style(styles::container::download_style(index))

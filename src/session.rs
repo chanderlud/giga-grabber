@@ -1,6 +1,9 @@
 use crate::WorkerHandle;
 use crate::config::Config;
-use crate::worker::{Download, DownloadDriver, RunnerMessage, WorkerPool, spawn_workers};
+use crate::local_name::{comparison_key, numbered};
+use crate::worker::{
+    Download, DownloadDriver, RunnerMessage, TransferOutcome, WorkerPool, spawn_workers,
+};
 use anyhow::Context;
 use log::error;
 use std::collections::{HashMap, HashSet};
@@ -11,8 +14,8 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone)]
 pub(crate) enum SessionEvent {
-    TransferActive(Download),
-    TransferTerminal(String),
+    TransferActive(Box<Download>),
+    TransferTerminal(Box<Download>, TransferOutcome),
     Error(String),
     OutOfBandwidth(String),
     Drained,
@@ -70,6 +73,11 @@ impl<D: DownloadDriver> TransferSession<D> {
         self.transfers.keys().cloned().collect()
     }
 
+    #[cfg(feature = "gui")]
+    pub(crate) fn transfer(&self, handle: &str) -> Option<&Download> {
+        self.transfers.get(handle)
+    }
+
     #[cfg(test)]
     pub(crate) fn has_live_transfers(&self) -> bool {
         !self.transfers.is_empty()
@@ -94,6 +102,8 @@ impl<D: DownloadDriver> TransferSession<D> {
     ///
     /// Returns how many transfers were **newly** queued. Downloads whose `node.handle`
     /// already exists in this session are skipped (append is idempotent per handle).
+    /// A download that would share its output path with a live one, such as a file with
+    /// the same name from another link, is saved under a numbered name.
     pub(crate) fn add_downloads(
         &mut self,
         downloads: impl IntoIterator<Item = Download>,
@@ -105,10 +115,18 @@ impl<D: DownloadDriver> TransferSession<D> {
         }
 
         let mut added = 0usize;
+        let mut output_paths: HashSet<String> = self.transfers.values().map(output_key).collect();
 
-        for download in downloads {
+        for mut download in downloads {
             if self.transfers.contains_key(&download.node.handle) {
                 continue;
+            }
+
+            let original_name = download.file_name.clone();
+            let mut number = 0;
+            while !output_paths.insert(output_key(&download)) {
+                number += 1;
+                download.file_name = numbered(&original_name, number);
             }
 
             self.download_sender
@@ -138,13 +156,17 @@ impl<D: DownloadDriver> TransferSession<D> {
                 self.active_handles.insert(handle.clone());
                 self.transfers
                     .entry(handle)
-                    .or_insert_with(|| download.clone());
+                    .or_insert_with(|| Download::clone(&download));
                 events.push(SessionEvent::TransferActive(download));
             }
-            RunnerMessage::Inactive { session_id, handle } if session_id == self.id => {
+            RunnerMessage::Inactive {
+                session_id,
+                handle,
+                outcome,
+            } if session_id == self.id => {
                 self.active_handles.remove(&handle);
-                if self.transfers.remove(&handle).is_some() {
-                    events.push(SessionEvent::TransferTerminal(handle));
+                if let Some(download) = self.transfers.remove(&handle) {
+                    events.push(SessionEvent::TransferTerminal(Box::new(download), outcome));
                 }
                 if self.transfers.is_empty() {
                     events.push(SessionEvent::Drained);
@@ -237,6 +259,10 @@ struct WorkerState {
     cancel: CancellationToken,
 }
 
+fn output_key(download: &Download) -> String {
+    comparison_key(&download.final_path().to_string_lossy())
+}
+
 impl WorkerState {
     async fn join_handles(self) {
         for handle in self.handles {
@@ -251,10 +277,14 @@ impl WorkerState {
 
 #[cfg(test)]
 mod limits_tests;
+#[cfg(test)]
+mod naming_tests;
+#[cfg(test)]
+mod outcome_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionEvent, TransferSession};
+    use super::{SessionEvent, TransferOutcome, TransferSession};
     use crate::config::Config;
     use crate::worker::fake::{DriverAction, FakeDriver};
     use crate::worker::tests::{
@@ -389,11 +419,12 @@ mod tests {
 
         let stale_active = session.handle_runner_message(RunnerMessage::Active {
             session_id: 0,
-            download: download.clone(),
+            download: Box::new(download.clone()),
         });
         let stale_inactive = session.handle_runner_message(RunnerMessage::Inactive {
             session_id: 0,
             handle: download.node.handle.clone(),
+            outcome: TransferOutcome::Completed,
         });
         let stale_error = session.handle_runner_message(RunnerMessage::Error {
             session_id: 0,
@@ -617,7 +648,7 @@ mod tests {
         let waiting_dir = temp.path().join("retry");
         let first = make_download("active.zip", 1024, temp.path().to_owned());
         let retry = make_download("index.txt", 1024, waiting_dir.clone());
-        retry.set_retried().await;
+        retry.record_failure("connection reset".to_string()).await;
         let driver = make_driver(vec![DriverAction::Hang, DriverAction::Complete]);
         let config = Config {
             max_workers: 2,

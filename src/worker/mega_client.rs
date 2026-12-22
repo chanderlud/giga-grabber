@@ -1,6 +1,6 @@
 use crate::ProxyMode;
 use crate::config::Config;
-use crate::worker::{Download, OutOfBandwidthError, PauseState};
+use crate::worker::{ChecksumMismatchError, Download, OutOfBandwidthError, PauseState, file_mac};
 use aes::Aes128;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -12,7 +12,7 @@ use cipher::StreamCipherSeek;
 use cipher::{BlockModeDecrypt, KeyIvInit, StreamCipher};
 use ctr::Ctr128BE;
 use futures::StreamExt;
-use log::error;
+use log::{error, warn};
 use reqwest::{Client, Proxy, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -25,6 +25,7 @@ use tokio::fs::OpenOptions;
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::watch;
 use tokio::{fs, select};
+use tokio_util::sync::CancellationToken;
 use url::Url;
 
 /// MEGA API origin
@@ -47,8 +48,12 @@ pub(crate) struct Node {
     pub(crate) parent: Option<String>,
     pub(crate) kind: NodeKind,
     pub(crate) size: u64,
+    /// Unix time in seconds. Missing for links to a single file.
+    pub(crate) created_at: Option<i64>,
     aes_key: [u8; 16],
     aes_iv: Option<[u8; 8]>,
+    /// Condensed MAC of the decrypted contents. Missing for folders.
+    file_mac: Option<[u8; 8]>,
     pub(crate) root_handle: String,
 }
 
@@ -62,10 +67,19 @@ impl Node {
             parent: Some("root".to_string()),
             kind: NodeKind::File,
             size,
+            created_at: None,
             aes_key: [0; 16],
             aes_iv: Some([0; 8]),
+            file_mac: None,
             root_handle: handle,
         }
+    }
+
+    /// Sets the checksum the downloaded contents must match.
+    pub(crate) fn with_contents(mut self, contents: &[u8]) -> Self {
+        let nonce = self.aes_iv.expect("only files have contents");
+        self.file_mac = Some(file_mac::file_mac(contents, &self.aes_key, &nonce));
+        self
     }
 
     pub(crate) fn test_folder(handle: impl Into<String>, name: impl Into<String>) -> Self {
@@ -76,8 +90,10 @@ impl Node {
             parent: None,
             kind: NodeKind::Folder,
             size: 0,
+            created_at: None,
             aes_key: [0; 16],
             aes_iv: None,
+            file_mac: None,
             root_handle: handle,
         }
     }
@@ -95,6 +111,15 @@ struct ParsedPublicLink {
     kind: PublicLinkKind,
     node_id: String,
     node_key: Vec<u8>,
+}
+
+/// How one attempt to transfer a file ended without an error.
+enum TransferEnd {
+    Paused,
+    /// `resumed` tells whether part of the file came from an earlier attempt.
+    Finished {
+        resumed: bool,
+    },
 }
 
 /// Minimal MEGA client, using just `reqwest`
@@ -142,17 +167,40 @@ impl MegaClient {
         }
     }
 
-    /// Download a single node to `dest_path`
+    /// Download a single node to `dest_path` and check it against MEGA's checksum.
+    /// Returns false when the download was paused.
     pub(crate) async fn download_file(
         &self,
         download: &Download,
         dest_path: &Path,
     ) -> Result<bool> {
+        loop {
+            let resumed = match self.transfer_file(download, dest_path).await? {
+                TransferEnd::Paused => return Ok(false),
+                TransferEnd::Finished { resumed } => resumed,
+            };
+            if matches_checksum(&download.node, dest_path).await? {
+                return Ok(true);
+            }
+
+            // Damage from an earlier attempt can be fixed by starting over.
+            // Data that arrived in one piece would come out the same again.
+            if !resumed || !download.claim_restart() {
+                return Err(ChecksumMismatchError.into());
+            }
+            warn!("Checksum mismatch after resuming {dest_path:?}, starting over");
+            fs::remove_file(dest_path)
+                .await
+                .with_context(|| format!("removing {:?}", dest_path))?;
+        }
+    }
+
+    async fn transfer_file(&self, download: &Download, dest_path: &Path) -> Result<TransferEnd> {
         download.record_request();
         let (download_url, remote_size) = self.get_download_url(&download.node).await?;
 
         // figure out resume offset & open file accordingly
-        let (mut file, resume_from, durable_len) = if dest_path.exists() {
+        let (mut file, mut resume_from, mut durable_len) = if dest_path.exists() {
             let meta = fs::metadata(dest_path)
                 .await
                 .with_context(|| format!("stat {:?}", dest_path))?;
@@ -170,7 +218,7 @@ impl MegaClient {
             } else if local_len >= remote_size {
                 // already complete or bigger than the remote size; assume done
                 download.set_downloaded(remote_size);
-                return Ok(true);
+                return Ok(TransferEnd::Finished { resumed: true });
             } else {
                 // resume with some rewind.
                 let resume_from = local_len.saturating_sub(RESUME_REWIND);
@@ -214,7 +262,7 @@ impl MegaClient {
                 // Pause may have been resumed concurrently; only persist Paused
                 // when a pause intent is still current.
                 download.mark_paused_if_requested();
-                return Ok(false);
+                return Ok(TransferEnd::Paused);
             }
             result = req.send() => {
                 let response = result.context("MEGA file download request failed")?;
@@ -224,6 +272,15 @@ impl MegaClient {
                 response.error_for_status().context("MEGA file download HTTP error")?
             }
         };
+
+        // Without a partial response the server sends the file from the start.
+        if resume_from > 0 && resp.status() != StatusCode::PARTIAL_CONTENT {
+            file.set_len(0).await?;
+            file.seek(SeekFrom::Start(0)).await?;
+            resume_from = 0;
+            durable_len = 0;
+            download.set_downloaded(0);
+        }
 
         let mut stream = resp.bytes_stream();
 
@@ -242,7 +299,7 @@ impl MegaClient {
                     // Pause may have been resumed concurrently; only persist Paused
                     // when a pause intent is still current.
                     download.mark_paused_if_requested();
-                    return Ok(false);
+                    return Ok(TransferEnd::Paused);
                 }
                 chunk_option = stream.next() => {
                     if let Some(chunk) = chunk_option {
@@ -259,7 +316,12 @@ impl MegaClient {
         }
 
         file.flush().await?;
-        Ok(true)
+        if written_through < remote_size {
+            bail!("MEGA closed the connection after {written_through} of {remote_size} bytes");
+        }
+        Ok(TransferEnd::Finished {
+            resumed: resume_from > 0,
+        })
     }
 
     /// Call the MEGA `g` (download) command and return the URL
@@ -381,13 +443,16 @@ impl MegaClient {
         unmerge_key_mac(&mut key);
 
         let (aes_key_bytes, rest) = key.split_at(16);
-        let (aes_iv_bytes, _mac_bytes) = rest.split_at(8);
+        let (aes_iv_bytes, mac_bytes) = rest.split_at(8);
 
         let mut aes_key = [0u8; 16];
         aes_key.copy_from_slice(aes_key_bytes);
 
         let mut aes_iv = [0u8; 8];
         aes_iv.copy_from_slice(aes_iv_bytes);
+
+        let mut file_mac = [0u8; 8];
+        file_mac.copy_from_slice(mac_bytes);
 
         let name = decrypt_attrs(&aes_key, &file.attr)?;
 
@@ -397,8 +462,10 @@ impl MegaClient {
             parent: None,
             kind: NodeKind::File,
             size: file.size,
+            created_at: None,
             aes_key,
             aes_iv: Some(aes_iv),
+            file_mac: Some(file_mac),
             root_handle: parsed.node_id,
         };
 
@@ -518,14 +585,14 @@ impl MegaClient {
                 continue;
             };
 
-            let mut node_material: Option<([u8; 16], Option<[u8; 8]>, String)> = None;
+            let mut node_material = None;
             let mut last_attr_error = None;
             let has_candidate = decrypt_node_key_candidates(
                 file_key_str,
                 &share_keys,
                 &share_key_handles,
                 |mut file_key_bytes| {
-                    let (aes_key, aes_iv) = if kind == NodeKind::File {
+                    let (aes_key, aes_iv, file_mac) = if kind == NodeKind::File {
                         if file_key_bytes.len() != 32 {
                             return ControlFlow::Continue(());
                         }
@@ -533,7 +600,7 @@ impl MegaClient {
                         unmerge_key_mac(&mut file_key_bytes);
 
                         let (key_part, rest) = file_key_bytes.split_at(16);
-                        let (iv_part, _mac_part) = rest.split_at(8);
+                        let (iv_part, mac_part) = rest.split_at(8);
 
                         let mut aes_key = [0u8; 16];
                         aes_key.copy_from_slice(key_part);
@@ -541,7 +608,10 @@ impl MegaClient {
                         let mut aes_iv = [0u8; 8];
                         aes_iv.copy_from_slice(iv_part);
 
-                        (aes_key, Some(aes_iv))
+                        let mut file_mac = [0u8; 8];
+                        file_mac.copy_from_slice(mac_part);
+
+                        (aes_key, Some(aes_iv), Some(file_mac))
                     } else {
                         if file_key_bytes.len() != 16 {
                             return ControlFlow::Continue(());
@@ -549,12 +619,12 @@ impl MegaClient {
                         // 16 bytes: just AES key, no IV.
                         let mut aes_key = [0u8; 16];
                         aes_key.copy_from_slice(&file_key_bytes[..16]);
-                        (aes_key, None)
+                        (aes_key, None, None)
                     };
 
                     match decrypt_attrs(&aes_key, &file.attr) {
                         Ok(name) => {
-                            node_material = Some((aes_key, aes_iv, name));
+                            node_material = Some((aes_key, aes_iv, file_mac, name));
                             ControlFlow::Break(())
                         }
                         Err(error) => {
@@ -569,7 +639,7 @@ impl MegaClient {
                 continue;
             }
 
-            let Some((aes_key, aes_iv, name)) = node_material else {
+            let Some((aes_key, aes_iv, file_mac, name)) = node_material else {
                 if let Some(error) = last_attr_error {
                     error!(
                         "failed to decrypt attributes for {}: {:?}",
@@ -585,8 +655,10 @@ impl MegaClient {
                 parent: file.parent,
                 kind,
                 size: file.size.unwrap_or(0),
+                created_at: file.created_at,
                 aes_key,
                 aes_iv,
+                file_mac,
                 root_handle: parsed.node_id.clone(),
             };
 
@@ -604,6 +676,25 @@ impl MegaClient {
 
         Ok(nodes_map)
     }
+}
+
+/// Reads a finished file back from disk and compares it with its checksum.
+async fn matches_checksum(node: &Node, path: &Path) -> Result<bool> {
+    let (Some(nonce), Some(expected)) = (node.aes_iv, node.file_mac) else {
+        return Ok(true);
+    };
+    let key = node.aes_key;
+    let path = path.to_path_buf();
+    // Dropping this future, for example on cancel, also stops the blocking task.
+    let stop = CancellationToken::new();
+    let _stop_when_dropped = stop.clone().drop_guard();
+
+    tokio::task::spawn_blocking(move || {
+        let file = std::fs::File::open(&path)?;
+        file_mac::verify(file, &key, &nonce, &expected, &stop)
+    })
+    .await?
+    .context("reading the file back to check it")
 }
 
 fn is_out_of_bandwidth_status(status: StatusCode) -> bool {
@@ -659,6 +750,8 @@ struct FileNode {
     key: Option<String>,
     #[serde(rename = "s")]
     size: Option<u64>,
+    #[serde(rename = "ts", default)]
+    created_at: Option<i64>,
     #[serde(rename = "sk")]
     sharing_key: Option<String>,
 }
@@ -1191,6 +1284,8 @@ mod tests {
         assert!(!nodes.contains_key("skipped-node"));
         assert_eq!(nodes["exact-node"].name, "exact.bin");
         assert_eq!(nodes["fallback-node"].name, "fallback.bin");
+        assert_eq!(nodes["exact-node"].file_mac, Some([0x02; 8]));
+        assert_eq!(nodes["fallback-node"].file_mac, Some([0x04; 8]));
 
         timeout(Duration::from_secs(2), fixture_task)
             .await
