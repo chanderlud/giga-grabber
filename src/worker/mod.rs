@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
-use tokio::fs::{create_dir_all, metadata, remove_file, rename, try_exists};
+use tokio::fs::{create_dir_all, metadata, remove_file, rename};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio::time::{Instant, sleep};
@@ -110,7 +110,7 @@ impl Download {
         let download = Self::new(file, output_root);
         download.pause();
 
-        if try_exists(download.final_path()).await? {
+        if download.is_complete().await? {
             return Ok(None);
         }
 
@@ -136,6 +136,15 @@ impl Download {
 
     pub(crate) fn final_path(&self) -> PathBuf {
         self.destination_path().join(&self.file_name)
+    }
+
+    /// Whether the final file exists. A folder in its place does not count.
+    pub(crate) async fn is_complete(&self) -> io::Result<bool> {
+        match metadata(self.final_path()).await {
+            Ok(existing) => Ok(existing.is_file()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     fn unverified_path(&self) -> PathBuf {

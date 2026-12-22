@@ -841,27 +841,40 @@ async fn restore_records(
                 ));
                 continue;
             }
-            let mut file = MegaFile::new(node.clone(), record.destination_dir);
-            if let Some(file_name) = record.file_name {
-                file = file.with_file_name(file_name);
+            let mut file = MegaFile::new(node.clone(), record.destination_dir.clone());
+            if let Some(file_name) = &record.file_name {
+                file = file.with_file_name(file_name.clone());
             }
             let output_root = record
                 .output_root
+                .clone()
                 .unwrap_or_else(|| DEFAULT_DOWNLOAD_DIR.into());
-            let download = Download::restore(&file, &output_root)
-                .await
-                .map_err(|error| format!("Failed to inspect {}: {error}", node.name))?;
-            // The final file exists, so there is nothing left to download.
-            let Some(download) = download else {
+
+            // What blocked a stopped download may still be there. The user has
+            // to see it either way, unless the file exists by now.
+            if let Some(reason) = record.stopped {
+                let download = Download::new(&file, &output_root);
+                if !download.is_complete().await.unwrap_or(false) {
+                    let queued = QueuedDownload {
+                        download,
+                        source_url: record.source_url,
+                    };
+                    stopped.push((queued, reason));
+                }
                 continue;
-            };
-            let queued = QueuedDownload {
-                download,
-                source_url: record.source_url,
-            };
-            match record.stopped {
-                Some(reason) => stopped.push((queued, reason)),
-                None => downloads.push(queued),
+            }
+
+            match Download::restore(&file, &output_root).await {
+                Ok(Some(download)) => downloads.push(QueuedDownload {
+                    download,
+                    source_url: record.source_url,
+                }),
+                // The final file exists, so there is nothing left to download.
+                Ok(None) => (),
+                Err(error) => {
+                    errors.push(format!("Failed to inspect {}: {error}", node.name));
+                    retained_records.push(record);
+                }
             }
         }
     }

@@ -356,3 +356,64 @@ fn closing_before_the_restore_begins_keeps_the_saved_session() {
     assert!(app.runner_sender.is_none());
     assert_eq!(app.records_to_save().expect("select records"), [saved]);
 }
+
+#[tokio::test]
+async fn blocked_destinations_do_not_hide_saved_downloads() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let server = ShareServer::start(&[
+        ("root", "outside", "Live", None),
+        ("folder", "root", "intro.txt", Some("opening words")),
+        ("parent", "root", "encore.txt", Some("closing words")),
+        ("unfinished", "root", "speech.txt", Some("spoken words!")),
+        ("ordinary", "root", "outro.txt", Some("parting words")),
+    ])
+    .await;
+    let music = temp.path().join("music");
+    // One file name is taken by a folder, and one download folder is a file.
+    std::fs::create_dir_all(music.join("Live/intro.txt")).unwrap();
+    let blocked = temp.path().join("blocked");
+    std::fs::write(&blocked, b"not a folder").unwrap();
+    let failed = Some(StopReason::Failed("Cannot save".to_string()));
+    let record = |handle: &str, output_root: &Path, stopped| DownloadSessionRecord {
+        source_url: link(""),
+        node_handle: handle.to_string(),
+        output_root: Some(output_root.to_path_buf()),
+        destination_dir: PathBuf::from("Live"),
+        file_name: None,
+        expected_size: 13,
+        stopped,
+    };
+
+    let restored = restore_records(
+        &server.client(),
+        vec![
+            record("folder", &music, failed.clone()),
+            record("parent", &blocked, failed),
+            record("unfinished", &blocked, None),
+            record("ordinary", &music, None),
+        ],
+    )
+    .await
+    .expect("restore downloads");
+
+    let handles = |downloads: Vec<&QueuedDownload>| {
+        let mut handles: Vec<_> = downloads
+            .iter()
+            .map(|queued| queued.download.node.handle.clone())
+            .collect();
+        handles.sort();
+        handles
+    };
+    let stopped = restored.stopped.iter().map(|(queued, _)| queued).collect();
+    assert_eq!(handles(stopped), ["folder", "parent"]);
+    assert_eq!(handles(restored.downloads.iter().collect()), ["ordinary"]);
+    // The one that cannot be inspected is reported and tried again next time.
+    assert_eq!(restored.errors.len(), 1, "{:?}", restored.errors);
+    assert!(
+        restored.errors[0].contains("speech.txt"),
+        "{:?}",
+        restored.errors
+    );
+    assert_eq!(restored.retained_records.len(), 1);
+    assert_eq!(restored.retained_records[0].node_handle, "unfinished");
+}
