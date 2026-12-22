@@ -81,20 +81,6 @@ impl Home {
         self.errors.push(error);
     }
 
-    /// Names and statuses of the rows that offer Retry.
-    #[cfg(test)]
-    pub(crate) fn stopped_statuses(&self) -> Vec<(&str, &str)> {
-        self.stopped_downloads
-            .iter()
-            .map(|stopped| {
-                (
-                    stopped.queued.download.node.name.as_str(),
-                    stopped.status.as_str(),
-                )
-            })
-            .collect()
-    }
-
     pub(crate) fn active_downloads(&self) -> &HashMap<String, Download> {
         &self.active_downloads
     }
@@ -362,4 +348,4 @@ fn footer_badge<'a>(content: text::Text<'a>) -> Element<'a, Message> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

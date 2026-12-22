@@ -34,7 +34,7 @@ impl<D: Clone> WorkerPool<D> {
         self.state.borrow().config.clone()
     }
 
-    #[cfg(any(feature = "gui", test))]
+    #[cfg(feature = "gui")]
     pub(crate) fn update(&self, client: D, config: Config) {
         self.state.send_modify(|state| {
             state.client = client;

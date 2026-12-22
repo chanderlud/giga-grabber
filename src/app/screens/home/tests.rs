@@ -1,20 +1,33 @@
 use super::{Home, Message};
 use crate::app::metrics::Metric;
-use crate::mega_client::Node;
+use crate::mega_client::tests::file_node;
 use crate::{Download, MegaFile};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const MB: u64 = 1_048_576;
 
+/// Names and statuses of the rows that offer Retry.
+pub(crate) fn stopped_statuses(home: &Home) -> Vec<(&str, &str)> {
+    home.stopped_downloads
+        .iter()
+        .map(|stopped| {
+            (
+                stopped.queued.download.node.name.as_str(),
+                stopped.status.as_str(),
+            )
+        })
+        .collect()
+}
+
 #[test]
 fn bulk_control_resumes_when_all_visible_downloads_are_paused() {
     let first_file = MegaFile::new(
-        Node::test_file("paused-first", "first.bin", 1_024),
+        file_node("paused-first", "first.bin", 1_024),
         PathBuf::from("downloads"),
     );
     let second_file = MegaFile::new(
-        Node::test_file("paused-second", "second.bin", 2_048),
+        file_node("paused-second", "second.bin", 2_048),
         PathBuf::from("downloads"),
     );
     let first_download = Download::new(&first_file);
@@ -34,11 +47,11 @@ fn bulk_control_resumes_when_all_visible_downloads_are_paused() {
 #[test]
 fn bulk_control_pauses_when_all_visible_downloads_are_running() {
     let first_file = MegaFile::new(
-        Node::test_file("running-first", "first.bin", 1_024),
+        file_node("running-first", "first.bin", 1_024),
         PathBuf::from("downloads"),
     );
     let second_file = MegaFile::new(
-        Node::test_file("running-second", "second.bin", 2_048),
+        file_node("running-second", "second.bin", 2_048),
         PathBuf::from("downloads"),
     );
     let mut home = Home::new();
@@ -54,7 +67,7 @@ fn bulk_control_pauses_when_all_visible_downloads_are_running() {
 #[test]
 fn graph_history_ignores_restored_bytes_and_keeps_progress_from_finished_downloads() {
     let file = MegaFile::new(
-        Node::test_file("tclTk38", "Python3.8_TclTk_1a5d0099c3.7z", 8 * MB),
+        file_node("tclTk38", "Python3.8_TclTk_1a5d0099c3.7z", 8 * MB),
         PathBuf::from("PythonXP/Old"),
     );
     let download = Download::new(&file);
@@ -79,7 +92,7 @@ fn graph_history_ignores_restored_bytes_and_keeps_progress_from_finished_downloa
 #[test]
 fn cancel_all_clears_graph_history() {
     let file = MegaFile::new(
-        Node::test_file("venv38", "Python3.8_venv.7z", 4 * MB),
+        file_node("venv38", "Python3.8_venv.7z", 4 * MB),
         PathBuf::from("PythonXP"),
     );
     let download = Download::new(&file);
@@ -98,11 +111,11 @@ fn cancel_all_clears_graph_history() {
 #[test]
 fn bulk_control_pauses_when_visible_downloads_are_mixed() {
     let paused_file = MegaFile::new(
-        Node::test_file("paused", "paused.bin", 1_024),
+        file_node("paused", "paused.bin", 1_024),
         PathBuf::from("downloads"),
     );
     let running_file = MegaFile::new(
-        Node::test_file("running", "running.bin", 2_048),
+        file_node("running", "running.bin", 2_048),
         PathBuf::from("downloads"),
     );
     let paused_download = Download::new(&paused_file);

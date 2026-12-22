@@ -19,22 +19,34 @@ const MAX_GAP_LENGTH: usize = 64;
 
 type ChunkMac = [u8; BLOCK_LENGTH];
 
-/// Whether a decrypted file matches the MAC stored in its key.
-///
-/// Returns an `Interrupted` error when `stop` is cancelled.
-pub(super) fn verify(
-    file: impl Read,
-    key: &[u8; 16],
-    nonce: &[u8; 8],
-    expected: &[u8; 8],
-    stop: &CancellationToken,
-) -> io::Result<bool> {
-    let chunk_macs = chunk_macs(file, key, nonce, stop)?;
-    let cipher = Aes128::new(key.into());
-    Ok(
-        condense(fold(&cipher, [0; BLOCK_LENGTH], &chunk_macs)) == *expected
-            || matches_with_missing_chunks(&cipher, &chunk_macs, expected),
-    )
+/// The chunk MACs of a decrypted file, ready to compare with the MAC in its key.
+pub(super) struct FileMac {
+    cipher: Aes128,
+    chunk_macs: Vec<ChunkMac>,
+}
+
+impl FileMac {
+    /// Reads a whole file. Returns an `Interrupted` error when `stop` is cancelled.
+    pub(super) fn read(
+        file: impl Read,
+        key: &[u8; 16],
+        nonce: &[u8; 8],
+        stop: &CancellationToken,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            cipher: Aes128::new(key.into()),
+            chunk_macs: chunk_macs(file, key, nonce, stop)?,
+        })
+    }
+
+    pub(super) fn value(&self) -> [u8; 8] {
+        condense(fold(&self.cipher, [0; BLOCK_LENGTH], &self.chunk_macs))
+    }
+
+    pub(super) fn matches(&self, expected: &[u8; 8]) -> bool {
+        self.value() == *expected
+            || matches_with_missing_chunks(&self.cipher, &self.chunk_macs, expected)
+    }
 }
 
 fn chunk_macs(
@@ -120,12 +132,6 @@ fn matches_with_missing_chunks(
 }
 
 #[cfg(test)]
-pub(super) fn file_mac(contents: &[u8], key: &[u8; 16], nonce: &[u8; 8]) -> [u8; 8] {
-    let macs = chunk_macs(contents, key, nonce, &CancellationToken::new()).expect("read contents");
-    condense(fold(&Aes128::new(key.into()), [0; BLOCK_LENGTH], &macs))
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -139,7 +145,11 @@ mod tests {
     }
 
     fn is_valid(contents: &[u8], expected: &[u8; 8]) -> bool {
-        verify(contents, &KEY, &NONCE, expected, &CancellationToken::new()).expect("verify")
+        file_mac(contents).matches(expected)
+    }
+
+    fn file_mac(contents: &[u8]) -> FileMac {
+        FileMac::read(contents, &KEY, &NONCE, &CancellationToken::new()).expect("read contents")
     }
 
     /// Calculated with a separate Python implementation that was first checked
@@ -171,7 +181,7 @@ mod tests {
     #[test]
     fn one_changed_bit_or_a_missing_byte_is_detected() {
         let original = contents(6_000_000);
-        let mac = file_mac(&original, &KEY, &NONCE);
+        let mac = file_mac(&original).value();
         for position in [0, 131_072, 5_999_999] {
             let mut damaged = original.clone();
             damaged[position] ^= 1;
@@ -183,12 +193,11 @@ mod tests {
     #[test]
     fn accepts_a_mac_that_skips_chunks_near_the_end() {
         let original = contents(6_000_000);
-        let cipher = Aes128::new((&KEY).into());
-        let macs = chunk_macs(&original[..], &KEY, &NONCE, &CancellationToken::new()).unwrap();
-        assert_eq!(macs.len(), 10);
+        let FileMac { cipher, chunk_macs } = file_mac(&original);
+        assert_eq!(chunk_macs.len(), 10);
 
         for gap in [9..10, 7..9, 0..9] {
-            let mut covered = macs.clone();
+            let mut covered = chunk_macs.clone();
             covered.drain(gap.clone());
             let expected = condense(fold(&cipher, [0; BLOCK_LENGTH], &covered));
             assert!(is_valid(&original, &expected), "rejected gap {gap:?}");
@@ -201,7 +210,7 @@ mod tests {
     fn stops_when_cancelled() {
         let stop = CancellationToken::new();
         stop.cancel();
-        let error = verify(&contents(1)[..], &KEY, &NONCE, &[0; 8], &stop).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        let result = FileMac::read(&contents(1)[..], &KEY, &NONCE, &stop);
+        assert!(result.is_err_and(|error| error.kind() == io::ErrorKind::Interrupted));
     }
 }

@@ -1,8 +1,9 @@
 //! Follows names chosen by a share's owner through a session and onto disk.
 
-use super::{SessionEvent, TransferSession};
 use crate::config::Config;
+use crate::mega_client::tests::{file_node, folder_node};
 use crate::mega_client::{Node, NodeKind};
+use crate::session::{SessionEvent, TransferSession};
 use crate::worker::tests::next_message;
 use crate::worker::{Download, DownloadDriver};
 use crate::{MegaFile, build_file_tree};
@@ -26,9 +27,9 @@ impl DownloadDriver for HandleWriter {
 }
 
 fn share(root_name: &str, files: &[(&str, &str)]) -> Vec<MegaFile> {
-    let mut nodes = HashMap::from([("root".to_string(), Node::test_folder("root", root_name))]);
+    let mut nodes = HashMap::from([("root".to_string(), folder_node("root", root_name))]);
     for (handle, name) in files {
-        nodes.insert(handle.to_string(), Node::test_file(*handle, *name, 8));
+        nodes.insert(handle.to_string(), file_node(*handle, *name, 8));
     }
     build_file_tree(&nodes)
 }
@@ -53,7 +54,7 @@ async fn run_to_completion(downloads: Vec<Download>) {
     session.set_runner_sender(sender);
     session.add_downloads(downloads).expect("queue downloads");
     timeout(Duration::from_secs(5), async {
-        while session.has_live_transfers() {
+        while !session.transfers.is_empty() {
             for event in session.handle_runner_message(next_message(&mut receiver).await) {
                 if let SessionEvent::Error(error) = event {
                     panic!("unexpected download error: {error}");
@@ -133,27 +134,15 @@ fn created(mut node: Node, parent: Option<&str>, created_at: i64) -> (String, No
 #[tokio::test]
 async fn files_and_folders_with_the_same_name_are_all_saved() {
     let nodes = HashMap::from([
-        created(Node::test_folder("root", "Course"), None, 1),
-        created(Node::test_file("newest", "notes.txt", 6), Some("root"), 30),
-        created(Node::test_file("oldest", "notes.txt", 6), Some("root"), 10),
-        created(Node::test_file("middle", "notes.txt", 6), Some("root"), 20),
-        created(
-            Node::test_file("natural", "notes (1).txt", 7),
-            Some("root"),
-            40,
-        ),
-        created(Node::test_folder("week-a", "Week 1"), Some("root"), 50),
-        created(Node::test_folder("week-b", "Week 1"), Some("root"), 60),
-        created(
-            Node::test_file("slides-a", "slides.pdf", 8),
-            Some("week-a"),
-            51,
-        ),
-        created(
-            Node::test_file("slides-b", "slides.pdf", 8),
-            Some("week-b"),
-            61,
-        ),
+        created(folder_node("root", "Course"), None, 1),
+        created(file_node("newest", "notes.txt", 6), Some("root"), 30),
+        created(file_node("oldest", "notes.txt", 6), Some("root"), 10),
+        created(file_node("middle", "notes.txt", 6), Some("root"), 20),
+        created(file_node("natural", "notes (1).txt", 7), Some("root"), 40),
+        created(folder_node("week-a", "Week 1"), Some("root"), 50),
+        created(folder_node("week-b", "Week 1"), Some("root"), 60),
+        created(file_node("slides-a", "slides.pdf", 8), Some("week-a"), 51),
+        created(file_node("slides-b", "slides.pdf", 8), Some("week-b"), 61),
     ]);
     let temp = TempDir::new().expect("temp dir");
 
@@ -224,7 +213,7 @@ async fn choosing_only_a_later_duplicate_keeps_its_number() {
 async fn the_same_file_name_from_two_links_is_saved_twice() {
     let temp = TempDir::new().expect("temp dir");
     let downloads = ["first-link", "second-link"].map(|handle| {
-        let node = Node::test_file(handle, "movie.mkv", 8);
+        let node = file_node(handle, "movie.mkv", 8);
         Download::new(&MegaFile::new(node, temp.path().to_path_buf()))
     });
 

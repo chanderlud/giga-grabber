@@ -242,22 +242,19 @@ fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::MegaFile;
-    use crate::mega_client::Node;
+    use crate::mega_client::tests::{file_node, folder_node};
     use std::collections::HashSet;
     use std::path::PathBuf;
 
     #[test]
     fn test_without_handles_keeps_non_duplicate_descendants() {
-        let root = MegaFile::new(Node::test_folder("folder", "folder"), PathBuf::new())
-            .add_children(vec![
+        let root =
+            MegaFile::new(folder_node("folder", "folder"), PathBuf::new()).add_children(vec![
                 MegaFile::new(
-                    Node::test_file("duplicate", "duplicate.bin", 1),
+                    file_node("duplicate", "duplicate.bin", 1),
                     PathBuf::from("folder"),
                 ),
-                MegaFile::new(
-                    Node::test_file("fresh", "fresh.bin", 1),
-                    PathBuf::from("folder"),
-                ),
+                MegaFile::new(file_node("fresh", "fresh.bin", 1), PathBuf::from("folder")),
             ]);
 
         let filtered = root
