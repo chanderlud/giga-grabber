@@ -11,6 +11,29 @@
 - Run `cargo fmt` and `cargo clippy` after editing Rust code, resolve lints where reasonable.
 - Prefer `cargo nextest run` for Rust tests when `cargo-nextest` is available; otherwise use `cargo test`.
 
+## Test Organization
+
+Pick the smallest layout that fits:
+
+| Situation | Layout | Example |
+| --- | --- | --- |
+| A few short tests for one file | Inline `mod tests { ... }` at the end of that file | `src/app/metrics.rs` |
+| Tests for a module that has a folder, or an inline module that has outgrown its file | `tests.rs` in the module's folder | `src/app/tests.rs`, `src/worker/mega_client/tests.rs` |
+| Many tests that cover several topics | `tests/` folder with a `mod.rs` and one file per topic | `src/session/tests/`, `src/worker/tests/` |
+| Running the built program | Cargo integration test in the top-level `tests/` folder | `tests/cli.rs` |
+
+- Name topic files after the behavior, such as `tests/naming.rs`. Never add `*_tests.rs` files beside production code.
+- When a `tests.rs` starts to cover several topics, split it into a `tests/` folder and keep only shared helpers in `mod.rs`.
+- Put fakes, fixtures and local servers inside a `tests` module. When other modules need them, declare that module `pub(crate) mod tests` and import from it, as with `crate::worker::tests::fake_driver`.
+
+### Keep Test Code Out of Production Code
+
+- The only thing `#[cfg(test)]` may gate is a `mod tests` declaration. This includes combined forms such as `cfg(all(test, feature = "gui"))`.
+- Never add test-only functions, constructors, constants, fields or branches to production code. Never write `cfg(any(..., test))` to keep an unused function alive for tests.
+- To check private state, put the test or a small helper in the `tests` module of the code that owns it. Child modules can read their parent's private items.
+- To replace a dependency, pass it through an interface production also uses. `MegaClient::new` takes the API origin and `TransferSession` takes any `DownloadDriver`.
+- If production code only builds with a feature, gate its tests with that feature inside the `tests` module.
+
 ## Test Quality Policy
 
 - Tests must verify real behavior through the full stack where possible
