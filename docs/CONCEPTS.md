@@ -16,6 +16,17 @@ A reconstructed unfinished transfer that begins paused and obtains resumable pro
 ### Bulk Transfer Control
 The Home-screen action that pauses or resumes every visible transfer, derived from their current pause states rather than separately cached UI state.
 
+## Transfer Results
+
+### Transfer Outcome
+The single result every accepted transfer ends with: completed, cancelled, failed after its last retry, or unverified.
+
+### Unverified Download
+A fully transferred file that does not match the checksum in its MEGA key. It is kept as `<name>.unverified` until a retry produces a copy that matches.
+
+### Stopped Download
+A failed or unverified transfer that stays on the Home screen, outside the active session, until the user retries or dismisses it.
+
 ## Downloads Page Customization
 
 ### Downloads Layout

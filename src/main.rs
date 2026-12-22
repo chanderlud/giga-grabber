@@ -2,9 +2,13 @@
 use crate::app::build_app;
 use crate::cli::CliArgs;
 use crate::local_name::{local_name, unique_local_names};
-use crate::mega_client::{MegaClient, Node, NodeKind};
+#[cfg(feature = "gui")]
+use crate::mega_client::MegaClient;
+use crate::mega_client::{Node, NodeKind};
 use clap::Parser;
-use log::{LevelFilter, error};
+use log::LevelFilter;
+#[cfg(feature = "gui")]
+use log::error;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "gui")]

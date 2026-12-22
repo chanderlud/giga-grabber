@@ -12,6 +12,8 @@ const RESERVED_LENGTH: usize = 24;
 const MAX_NAME_LENGTH: usize = MAX_COMPONENT_LENGTH - RESERVED_LENGTH;
 /// Longer "extensions" are treated as part of the name when shortening.
 const MAX_EXTENSION_LENGTH: usize = 32;
+/// Endings of the files the app creates, replaces and deletes on its own.
+const WORKING_EXTENSIONS: [&str; 2] = [".partial", ".unverified"];
 
 const RESERVED_WINDOWS_NAMES: [&str; 30] = [
     "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM1", "COM2", "COM3", "COM4", "COM5",
@@ -114,6 +116,14 @@ fn local_name_for(name: &str, platform: Platform) -> String {
 
     if matches!(local.as_str(), "" | "." | "..") {
         return "_".to_string();
+    }
+    // Keeps a shared "a.wav.partial" apart from the working file of "a.wav".
+    let (_, extension) = split_extension(&local);
+    if WORKING_EXTENSIONS
+        .iter()
+        .any(|working| extension.eq_ignore_ascii_case(working))
+    {
+        local.push('_');
     }
     local
 }

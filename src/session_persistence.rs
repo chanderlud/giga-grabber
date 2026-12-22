@@ -57,7 +57,6 @@ pub(crate) struct DownloadSessionRecord {
 
 impl DownloadSessionRecord {
     /// Whether this record saves its file inside the download folder.
-    #[cfg(feature = "gui")]
     pub(crate) fn is_contained(&self) -> bool {
         let has_safe_name = self.file_name.as_deref().is_none_or(|name| {
             let path = Path::new(name);
@@ -296,7 +295,6 @@ mod tests {
         assert_eq!(load_from(&path).expect("load session"), [expected]);
     }
 
-    #[cfg(feature = "gui")]
     #[test]
     fn records_outside_the_download_folder_are_recognized() {
         assert!(record().is_contained());

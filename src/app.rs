@@ -621,9 +621,12 @@ fn stopped_status(outcome: TransferOutcome) -> Option<String> {
     match outcome {
         TransferOutcome::Completed | TransferOutcome::Cancelled => None,
         TransferOutcome::Failed(reason) => Some(format!("Failed: {reason}")),
-        TransferOutcome::Unverified(path) => {
-            Some(format!("Checksum mismatch. Saved as {}", path.display()))
-        }
+        // The name comes first because a long status is cut off at the end.
+        TransferOutcome::Unverified(path) => Some(format!(
+            "Checksum mismatch. Saved as {} in {}",
+            path.file_name().unwrap_or_default().display(),
+            path.parent().unwrap_or(Path::new("")).display()
+        )),
     }
 }
 
@@ -969,7 +972,10 @@ mod tests {
         let (mut app, mut receiver) = test_app(immediate_failure());
         app.mega = server.client();
         let unverified = temp.path().join("concert.wav.unverified");
-        let status = format!("Checksum mismatch. Saved as {}", unverified.display());
+        let status = format!(
+            "Checksum mismatch. Saved as concert.wav.unverified in {}",
+            temp.path().display()
+        );
         let retry = || Message::Home(HomeMessage::RetryDownload("Rb3kQ1xT".to_string()));
 
         app.queue_downloads(vec![QueuedDownload {

@@ -173,6 +173,33 @@ async fn files_and_folders_with_the_same_name_are_all_saved() {
 }
 
 #[tokio::test]
+async fn shared_files_named_like_working_files_are_kept() {
+    let share = share(
+        "Session",
+        &[
+            ("audio", "take.wav"),
+            ("partial", "take.wav.partial"),
+            ("unverified", "take.wav.UNVERIFIED"),
+        ],
+    );
+    let temp = TempDir::new().expect("temp dir");
+
+    run_to_completion(downloads_in(temp.path(), &share)).await;
+
+    assert_eq!(
+        saved_files(&temp.path().join("Session")),
+        [
+            (PathBuf::from("take.wav"), "audio".to_string()),
+            (
+                PathBuf::from("take.wav.UNVERIFIED_"),
+                "unverified".to_string()
+            ),
+            (PathBuf::from("take.wav.partial_"), "partial".to_string()),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn choosing_only_a_later_duplicate_keeps_its_number() {
     let share = share("Course", &[("a", "notes.txt"), ("b", "notes.txt")]);
     let temp = TempDir::new().expect("temp dir");

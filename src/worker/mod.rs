@@ -374,11 +374,13 @@ async fn report_failed_attempt(
     error: &anyhow::Error,
 ) -> anyhow::Result<()> {
     error!("Error downloading file: {error:?}");
-    download.record_failure(format!("{error:#}")).await;
+    // The alternate format includes the underlying cause.
+    let reason = format!("{error:#}");
+    download.record_failure(reason.clone()).await;
     message_sender
         .send(RunnerMessage::Error {
             session_id: *session_id,
-            error: error.to_string(),
+            error: reason,
         })
         .await?;
     download_sender.send(download).await?;
