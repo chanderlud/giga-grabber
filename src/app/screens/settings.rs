@@ -267,18 +267,20 @@ impl Settings {
                 Action::None
             }
             Message::AddProxies => {
-                if let Some(file_path) = FileDialogBuilder::default()
+                let chosen = FileDialogBuilder::default()
                     .add_filter("Text File", ["txt"])
                     .open_single_file()
-                    .location
-                {
-                    return match File::open(file_path) {
+                    .show();
+                match chosen {
+                    Ok(None) => Action::None,
+                    Ok(Some(path)) => match File::open(path) {
                         Ok(file) => self.add_proxies_from(file),
                         Err(error) => Action::ShowError(format!("Failed to open file: {error}")),
-                    };
+                    },
+                    Err(error) => {
+                        Action::ShowError(format!("Failed to open the file picker: {error}"))
+                    }
                 }
-
-                Action::None
             }
             Message::RemoveProxy(index) => {
                 self.config.proxies.remove(index);
