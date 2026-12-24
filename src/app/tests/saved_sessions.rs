@@ -373,6 +373,9 @@ async fn blocked_destinations_do_not_hide_saved_downloads() {
     std::fs::create_dir_all(music.join("Live/intro.txt")).unwrap();
     let blocked = temp.path().join("blocked");
     std::fs::write(&blocked, b"not a folder").unwrap();
+    // Windows reports a folder like the one above as missing, but no system
+    // can look up a path with a NUL character.
+    let unreadable = temp.path().join("unreadable\0");
     let failed = Some(StopReason::Failed("Cannot save".to_string()));
     let record = |handle: &str, output_root: &Path, stopped| DownloadSessionRecord {
         source_url: link(""),
@@ -389,7 +392,7 @@ async fn blocked_destinations_do_not_hide_saved_downloads() {
         vec![
             record("folder", &music, failed.clone()),
             record("parent", &blocked, failed),
-            record("unfinished", &blocked, None),
+            record("unfinished", &unreadable, None),
             record("ordinary", &music, None),
         ],
     )

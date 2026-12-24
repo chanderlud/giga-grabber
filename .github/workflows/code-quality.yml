@@ -44,4 +44,4 @@ jobs:
         run: cargo clippy --all-targets --all-features -- -D warnings
 
       - name: Run tests
-        run: cargo nextest run --all-features
+        run: cargo nextest run --all-features --no-fail-fast
