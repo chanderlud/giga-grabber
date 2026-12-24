@@ -5,7 +5,7 @@ use crate::mega_client::tests::file_node;
 use crate::worker::{Download, PauseState, RunnerMessage};
 use fake_driver::{DriverAction, FakeDriver};
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::mpsc::Receiver;
 use tokio::time::{sleep, timeout};
@@ -23,7 +23,7 @@ pub(crate) mod share_server;
 pub(crate) fn make_download(name: &str, size: u64, dir: PathBuf) -> Download {
     let node = file_node(format!("handle-{name}"), name.to_string(), size);
     let file = MegaFile::new(node, dir);
-    Download::new(&file)
+    Download::new(&file, Path::new("downloads"))
 }
 
 pub(crate) fn make_driver(actions: Vec<DriverAction>) -> FakeDriver {

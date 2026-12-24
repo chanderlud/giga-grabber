@@ -4,6 +4,7 @@ use crate::MegaFile;
 use crate::config::Config;
 use crate::mega_client::tests::file_node;
 use crate::worker::{Download, RunnerMessage, WorkerPool, spawn_workers};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -104,7 +105,7 @@ async fn test_restore_uses_bounded_partial_length_and_ignores_final_file() {
         .await
         .expect("write oversized partial");
 
-    let restored = Download::restore(&file)
+    let restored = Download::restore(&file, Path::new("downloads"))
         .await
         .expect("inspect partial")
         .expect("final file must not exist");
@@ -118,7 +119,7 @@ async fn test_restore_uses_bounded_partial_length_and_ignores_final_file() {
         .await
         .expect("write final file");
     assert!(
-        Download::restore(&file)
+        Download::restore(&file, Path::new("downloads"))
             .await
             .expect("inspect final file")
             .is_none()

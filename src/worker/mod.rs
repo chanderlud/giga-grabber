@@ -32,6 +32,9 @@ pub(crate) enum PauseState {
 #[derive(Debug, Clone)]
 pub(crate) struct Download {
     pub(crate) node: Node,
+    /// Download folder chosen when this download was created.
+    pub(crate) output_root: PathBuf,
+    /// Folder inside the download folder.
     pub(crate) file_path: PathBuf,
     pub(crate) file_name: String,
     pub(crate) downloaded: Arc<AtomicUsize>,
@@ -63,9 +66,10 @@ pub(crate) enum TransferOutcome {
 }
 
 impl Download {
-    pub(crate) fn new(file: &MegaFile) -> Self {
+    pub(crate) fn new(file: &MegaFile, output_root: &Path) -> Self {
         Self::for_path(
             file.node.clone(),
+            output_root.to_path_buf(),
             file.file_path.clone(),
             file.file_name.clone(),
         )
@@ -77,15 +81,17 @@ impl Download {
     pub(crate) fn retry(&self) -> Self {
         Self::for_path(
             self.node.clone(),
+            self.output_root.clone(),
             self.file_path.clone(),
             self.file_name.clone(),
         )
     }
 
-    fn for_path(node: Node, file_path: PathBuf, file_name: String) -> Self {
+    fn for_path(node: Node, output_root: PathBuf, file_path: PathBuf, file_name: String) -> Self {
         let (pause_state, _) = watch::channel(PauseState::Running);
         Self {
             node,
+            output_root,
             file_path,
             file_name,
             downloaded: Default::default(),
@@ -99,8 +105,8 @@ impl Download {
         }
     }
 
-    pub(crate) async fn restore(file: &MegaFile) -> io::Result<Option<Self>> {
-        let download = Self::new(file);
+    pub(crate) async fn restore(file: &MegaFile, output_root: &Path) -> io::Result<Option<Self>> {
+        let download = Self::new(file, output_root);
         download.pause();
 
         if try_exists(download.final_path()).await? {
@@ -119,7 +125,7 @@ impl Download {
     }
 
     fn destination_path(&self) -> PathBuf {
-        Path::new("downloads").join(&self.file_path)
+        self.output_root.join(&self.file_path)
     }
 
     fn partial_path(&self) -> PathBuf {

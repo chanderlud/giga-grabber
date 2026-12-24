@@ -11,6 +11,7 @@ A fast and stable [Mega](https://mega.nz) downloader using Reqwest for HTTP and 
 - Cross-platform support (Windows, macOS, and Linux).
 - Simple CLI for downloading files & folders, one link at a time or from a list.
 - Links to a single file or folder inside a share download only that item.
+- Choose where files are saved, in the settings or with `--output`.
 
 ## CLI Usage
 ```shell
@@ -23,6 +24,9 @@ Arguments:
 Options:
   -i, --input-file <FILE>
           Text file with one MEGA link per line, or - to read from standard input
+
+  -o, --output <DIR>
+          Folder to save files in, created when missing (default: downloads)
 
       --max-workers <MAX_WORKERS>
           Maximum number of concurrent download workers (1-10, default: 10)

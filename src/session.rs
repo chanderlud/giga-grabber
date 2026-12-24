@@ -7,6 +7,7 @@ use crate::worker::{
 use anyhow::Context;
 use log::error;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::mpsc::Sender as TokioSender;
@@ -101,13 +102,25 @@ impl<D: DownloadDriver> TransferSession<D> {
 
         let mut added = 0usize;
         let downloads: Vec<Download> = downloads.into_iter().collect();
-        let mut output_paths: HashSet<String> = self.transfers.values().map(output_key).collect();
+        let mut roots = HashMap::new();
+        let mut output_path = |download: &Download| {
+            roots
+                .entry(download.output_root.clone())
+                .or_insert_with_key(|root| resolve_folder(root))
+                .join(&download.file_path)
+                .join(&download.file_name)
+        };
+        let mut output_paths: HashSet<String> = self
+            .transfers
+            .values()
+            .map(|download| path_key(&output_path(download)))
+            .collect();
         // A file must not take the name of a folder that other files are saved in.
         let folders: HashSet<String> = self
             .transfers
             .values()
             .chain(&downloads)
-            .flat_map(folder_keys)
+            .flat_map(|download| folder_keys(&output_path(download)))
             .collect();
 
         for mut download in downloads {
@@ -117,9 +130,11 @@ impl<D: DownloadDriver> TransferSession<D> {
 
             let original_name = download.file_name.clone();
             let mut number = 0;
-            while folders.contains(&output_key(&download))
-                || !output_paths.insert(output_key(&download))
-            {
+            loop {
+                let key = path_key(&output_path(&download));
+                if !folders.contains(&key) && output_paths.insert(key) {
+                    break;
+                }
                 number += 1;
                 download.file_name = numbered(&original_name, number);
             }
@@ -254,18 +269,21 @@ struct WorkerState {
     cancel: CancellationToken,
 }
 
-fn output_key(download: &Download) -> String {
-    comparison_key(&download.final_path().to_string_lossy())
+fn path_key(path: &Path) -> String {
+    comparison_key(&path.to_string_lossy())
 }
 
-/// Keys of the folders that hold a download.
-fn folder_keys(download: &Download) -> Vec<String> {
-    download
-        .final_path()
-        .ancestors()
-        .skip(1)
-        .map(|folder| comparison_key(&folder.to_string_lossy()))
-        .collect()
+/// Keys of the folders that hold a file.
+fn folder_keys(file: &Path) -> Vec<String> {
+    file.ancestors().skip(1).map(path_key).collect()
+}
+
+/// One spelling for a folder that can be written in several ways, such as
+/// "downloads" and its full path.
+fn resolve_folder(folder: &Path) -> PathBuf {
+    std::fs::canonicalize(folder)
+        .or_else(|_| std::path::absolute(folder))
+        .unwrap_or_else(|_| folder.to_path_buf())
 }
 
 impl WorkerState {

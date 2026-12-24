@@ -48,6 +48,11 @@ impl std::error::Error for Error {}
 pub(crate) struct DownloadSessionRecord {
     pub(crate) source_url: String,
     pub(crate) node_handle: String,
+    /// Download folder. Missing in records written before 1.5, which always
+    /// used the default one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) output_root: Option<PathBuf>,
+    /// Folder inside the download folder.
     pub(crate) destination_dir: PathBuf,
     /// Name on disk. Missing in records written before 1.4.4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -272,6 +277,7 @@ mod tests {
         DownloadSessionRecord {
             source_url: "https://mega.nz/file/example#key".to_string(),
             node_handle: "node-handle".to_string(),
+            output_root: Some(PathBuf::from("/media/archive")),
             destination_dir: PathBuf::from("downloads/2026"),
             file_name: Some("report (1).pdf".to_string()),
             expected_size: 42,
@@ -289,6 +295,7 @@ mod tests {
         .expect("write 1.4.3 session");
 
         let expected = DownloadSessionRecord {
+            output_root: None,
             file_name: None,
             ..record()
         };
