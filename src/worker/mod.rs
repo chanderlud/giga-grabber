@@ -534,6 +534,9 @@ async fn worker<D: DownloadDriver>(
                 }
 
                 let (client, _permit) = select! {
+                    // A cancelled download must not start when capacity frees up
+                    // at the same moment.
+                    biased;
                     _ = cancellation_token.cancelled() => break,
                     _ = download.stop.cancelled() => {
                         report_outcome(&runner, download, TransferOutcome::Cancelled).await?;
@@ -559,6 +562,7 @@ async fn worker<D: DownloadDriver>(
 
                 let partial_path = download.partial_path();
                 let result = select! {
+                    biased;
                     // abort entire worker when canceled
                     _ = cancellation_token.cancelled() => break,
                     // abort download when individually stopped
