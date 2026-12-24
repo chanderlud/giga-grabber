@@ -1,4 +1,4 @@
-//! Version 1.5 and earlier kept the config and the saved session in the folder
+//! Version 1.5.0 and earlier kept the config and the saved session in the folder
 //! the app was started in. This brings them into the data folder.
 
 use crate::config::{CONFIG_FILE, Config, DEFAULT_DOWNLOAD_DIR, Error};

@@ -61,7 +61,7 @@ Since 1.5, records of failed and unverified downloads stay when a session drains
 
 The session file represents durable transfer identity, not volatile worker state. Accepted handles prevent records for rejected queue entries. Terminal and drained cleanup prevent replaying completed work, while a failed source refetch initially retains a retryable record. Restore verifies the stored handle, file kind, and expected size before reconstructing a download. The partial file remains the source of truth for resumable progress.
 
-Both `config.json` and `download-session.json` are in the data folder from `src/app_folders.rs`. Version 1.5 and earlier resolved them from the GUI process working directory. `src/launch_folder_import.rs` imports those files when the data folder has no config yet, and turns relative download folders into full paths.
+Both `config.json` and `download-session.json` are in the data folder from `src/app_folders.rs`. Version 1.5.0 and earlier resolved them from the GUI process working directory. `src/launch_folder_import.rs` imports those files when the data folder has no config yet, and turns relative download folders into full paths.
 
 ## Prevention
 

@@ -34,7 +34,7 @@ pub(crate) const MAX_MAX_WORKERS: usize = 10;
 pub(crate) const MIN_CONCURRENCY: usize = 1;
 pub(crate) const MAX_CONCURRENCY: usize = 100;
 pub(crate) const CONFIG_FILE: &str = "config.json";
-/// Default of the CLI, and of the GUI up to version 1.5. Relative to the
+/// Default of the CLI, and of the GUI up to version 1.5.0. Relative to the
 /// directory the program was started in.
 pub(crate) const DEFAULT_DOWNLOAD_DIR: &str = "downloads";
 

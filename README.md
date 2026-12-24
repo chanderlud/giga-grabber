@@ -99,7 +99,7 @@ The settings, saved downloads and log are kept in one folder:
 | macOS | `~/Library/Application Support/giga-grabber` |
 | Linux | `~/.local/share/giga-grabber` |
 
-Version 1.5 and earlier kept these files in the folder the app was started in. To bring them along, start the new version from that folder the first time. Your downloads then keep going to the same place as before.
+Version 1.5.0 and earlier kept these files in the folder the app was started in. To bring them along, start the new version from that folder the first time. Your downloads then keep going to the same place as before.
 
 ## Verify Release Provenance
 Release binaries include GitHub Actions build provenance. After downloading a release asset, verify it with the GitHub CLI:
