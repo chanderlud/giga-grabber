@@ -1,7 +1,4 @@
 use crate::ProxyMode;
-use crate::app_folders::default_download_dir;
-#[cfg(feature = "gui")]
-use crate::launch_folder_import;
 #[cfg(feature = "gui")]
 pub(crate) use display::*;
 #[cfg(feature = "gui")]
@@ -26,6 +23,9 @@ use url::Url;
 
 #[cfg(feature = "gui")]
 mod display;
+#[cfg(feature = "gui")]
+mod migration;
+pub(crate) mod proxies;
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -135,7 +135,7 @@ impl Config {
         match Config::load(&config_path) {
             Ok(config) => (config, None),
             Err(Error::Io(ref io_error)) if io_error.kind() == ErrorKind::NotFound => {
-                launch_folder_import::import(launch_dir, data_dir)
+                migration::migrate(launch_dir, data_dir)
                     .unwrap_or_else(|| (save_default(&config_path), None))
             }
             Err(load_error) => {
@@ -361,6 +361,21 @@ fn build_vanilla_theme() -> Theme {
             is_dark: true,
         },
     )
+}
+
+/// Folder for the config, the saved session and the log.
+pub(crate) fn data_dir() -> PathBuf {
+    // Without a home folder, the files go where the app was started.
+    dirs::data_local_dir().map_or_else(PathBuf::new, |folder| folder.join("giga-grabber"))
+}
+
+/// Folder for downloads when the user has not chosen one.
+pub(crate) fn default_download_dir() -> PathBuf {
+    // Linux only names a download folder when the desktop has set one up.
+    dirs::download_dir()
+        .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))
+        .unwrap_or_default()
+        .join("Giga Grabber")
 }
 
 /// Creates a download folder when needed and checks that files can be saved in it.

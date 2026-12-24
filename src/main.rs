@@ -1,10 +1,9 @@
 #[cfg(feature = "gui")]
 use crate::app::build_app;
-use crate::app_folders::data_dir;
 use crate::cli::CliArgs;
-use crate::local_name::{local_name, unique_local_names};
-use crate::mega_client::{MegaClient, Node, NodeKind};
-use crate::public_link::PublicLink;
+use crate::config::data_dir;
+use crate::mega_client::{MegaClient, Node, NodeKind, PublicLink};
+use crate::worker::file_name::{local_name, unique_local_names};
 use anyhow::Context;
 use clap::Parser;
 use log::LevelFilter;
@@ -21,18 +20,9 @@ use tokio::task::JoinHandle;
 
 #[cfg(feature = "gui")]
 mod app;
-mod app_folders;
 mod cli;
 mod config;
-mod input_files;
-#[cfg(feature = "gui")]
-mod launch_folder_import;
-mod local_name;
-mod public_link;
 mod session;
-mod session_persistence;
-#[cfg(feature = "gui")]
-mod update_check;
 mod worker;
 
 /// A log larger than this is set aside when the program starts.

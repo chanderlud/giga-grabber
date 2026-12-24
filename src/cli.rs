@@ -1,7 +1,6 @@
+use crate::config::proxies::{parse_proxy, read_lines, read_proxies};
 use crate::config::{Config, DEFAULT_DOWNLOAD_DIR, prepare_download_dir};
-use crate::input_files::{parse_proxy, read_lines, read_proxies};
-use crate::mega_client::{MegaClient, NodeKind, mega_builder};
-use crate::public_link::PublicLink;
+use crate::mega_client::{MegaClient, NodeKind, PublicLink, mega_builder};
 use crate::{
     Download, DownloadDriver, MegaFile, ProxyMode, RunnerMessage, SessionEvent, TransferOutcome,
     TransferSession, fetch_files, format_size, format_wait,

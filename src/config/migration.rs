@@ -2,14 +2,14 @@
 //! the app was started in. This brings them into the data folder.
 
 use crate::config::{CONFIG_FILE, Config, DEFAULT_DOWNLOAD_DIR, Error};
-use crate::session_persistence::{self, SESSION_FILE};
+use crate::session::persistence::{self, SESSION_FILE};
 use log::warn;
 use std::io::ErrorKind;
 use std::path::Path;
 
 /// Imports the files in `launch_dir` and returns the config with a message about
 /// anything that went wrong. Returns None when there is no config to import.
-pub(crate) fn import(launch_dir: &Path, data_dir: &Path) -> Option<(Config, Option<String>)> {
+pub(super) fn migrate(launch_dir: &Path, data_dir: &Path) -> Option<(Config, Option<String>)> {
     let old_config = launch_dir.join(CONFIG_FILE);
     let mut config = match Config::load(&old_config) {
         Ok(config) => config,
@@ -30,7 +30,7 @@ pub(crate) fn import(launch_dir: &Path, data_dir: &Path) -> Option<(Config, Opti
     let old_session = launch_dir.join(SESSION_FILE);
     let mut problem = None;
     if config.persist_download_sessions {
-        match session_persistence::load_from(&old_session) {
+        match persistence::load_from(&old_session) {
             Ok(mut records) if !records.is_empty() => {
                 for record in &mut records {
                     let output_root = record
@@ -39,9 +39,7 @@ pub(crate) fn import(launch_dir: &Path, data_dir: &Path) -> Option<(Config, Opti
                         .unwrap_or(Path::new(DEFAULT_DOWNLOAD_DIR));
                     record.output_root = Some(launch_dir.join(output_root));
                 }
-                if let Err(error) =
-                    session_persistence::store(&data_dir.join(SESSION_FILE), &records)
-                {
+                if let Err(error) = persistence::store(&data_dir.join(SESSION_FILE), &records) {
                     // Without a saved config, the next launch tries again.
                     return Some((config, Some(format!("Failed to import downloads: {error}"))));
                 }
@@ -63,7 +61,7 @@ pub(crate) fn import(launch_dir: &Path, data_dir: &Path) -> Option<(Config, Opti
     // The old session holds links with their keys. Nothing would remove it later,
     // even when the user turns saved downloads off.
     if problem.is_none()
-        && let Err(error) = session_persistence::remove_from(&old_session)
+        && let Err(error) = persistence::remove_from(&old_session)
     {
         warn!("Failed to remove {}: {error}", old_session.display());
     }
@@ -73,8 +71,8 @@ pub(crate) fn import(launch_dir: &Path, data_dir: &Path) -> Option<(Config, Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app_folders::default_download_dir;
-    use crate::session_persistence::DownloadSessionRecord;
+    use crate::config::default_download_dir;
+    use crate::session::persistence::DownloadSessionRecord;
     use std::fs;
     use std::path::PathBuf;
     use tempfile::TempDir;
@@ -118,7 +116,7 @@ mod tests {
             record("from-1-5", Some(PathBuf::from("downloads"))),
             record("chosen", Some(archive.clone())),
         ];
-        session_persistence::store(&old_session, &records).unwrap();
+        persistence::store(&old_session, &records).unwrap();
 
         let (config, problem) = Config::new(data.path(), launch.path());
 
@@ -126,7 +124,7 @@ mod tests {
         assert_eq!(problem, None);
         assert_eq!(config.theme, "Dracula");
         assert_eq!(config.download_dir(), old_downloads);
-        let imported = session_persistence::load_from(&data.path().join(SESSION_FILE)).unwrap();
+        let imported = persistence::load_from(&data.path().join(SESSION_FILE)).unwrap();
         assert_eq!(
             imported,
             [
@@ -171,7 +169,7 @@ mod tests {
         let data = parent.path().join("giga-grabber");
         let old_session = launch.path().join(SESSION_FILE);
         fs::write(launch.path().join(CONFIG_FILE), OLD_CONFIG).unwrap();
-        session_persistence::store(&old_session, &[record("saved", None)]).unwrap();
+        persistence::store(&old_session, &[record("saved", None)]).unwrap();
 
         // The data folder does not exist, so nothing can be written to it.
         let (config, problem) = Config::new(&data, launch.path());
@@ -183,7 +181,7 @@ mod tests {
         let (config, problem) = Config::new(&data, launch.path());
         assert_eq!(config.theme, "Dracula");
         assert_eq!(problem, None);
-        let imported = session_persistence::load_from(&data.join(SESSION_FILE)).unwrap();
+        let imported = persistence::load_from(&data.join(SESSION_FILE)).unwrap();
         assert_eq!(imported.len(), 1);
         assert!(!old_session.exists());
     }

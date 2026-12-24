@@ -1,6 +1,6 @@
 use crate::app::screens::{ChooseFilesMessage, HomeMessage, ImportMessage, SettingsMessage};
 use crate::app::styles;
-use crate::update_check::{UpdateCheckError, UpdateStatus};
+use crate::app::update_check::{UpdateCheckError, UpdateStatus};
 use crate::worker::RunnerMessage;
 use futures::{SinkExt, Stream};
 use iced::widget::svg::Status;

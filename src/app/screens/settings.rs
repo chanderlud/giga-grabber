@@ -4,12 +4,12 @@ use crate::app::components::metric_graph;
 use crate::app::helpers::UrlStatus;
 use crate::app::screens::X_ICON;
 use crate::app::styles;
+use crate::config::proxies::{parse_proxy, read_proxies};
 use crate::config::{
     Config, GraphColors, GraphHeight, GraphPlacement, GraphStyle, GraphWindow, LayoutPreset,
     LayoutToggle, MAX_CONCURRENCY, MAX_MAX_WORKERS, MIN_CONCURRENCY, MIN_MAX_WORKERS,
     prepare_download_dir,
 };
-use crate::input_files::{parse_proxy, read_proxies};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, button, checkbox, container, pick_list, scrollable, slider, space, svg, text,

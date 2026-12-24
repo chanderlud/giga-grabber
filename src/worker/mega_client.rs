@@ -1,6 +1,5 @@
 use crate::ProxyMode;
 use crate::config::Config;
-use crate::public_link::{LinkTarget, PublicLink};
 use crate::worker::{
     ChecksumMismatchError, Download, OutOfBandwidthError, PauseState, file_mac::FileMac,
 };
@@ -31,6 +30,9 @@ use tokio::sync::watch;
 use tokio::{fs, select};
 use tokio_util::sync::CancellationToken;
 use url::Url;
+
+mod public_link;
+pub(crate) use public_link::{LinkTarget, PublicLink};
 
 /// MEGA API origin
 const DEFAULT_API_ORIGIN: &str = "https://g.api.mega.co.nz/";

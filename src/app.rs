@@ -3,12 +3,10 @@ use crate::app::helpers::*;
 use crate::app::screens::choose_files::QueuedDownload;
 use crate::app::screens::import::ImportedFiles;
 use crate::app::screens::*;
-use crate::app_folders::data_dir;
-use crate::config::{CONFIG_FILE, Config, DEFAULT_DOWNLOAD_DIR};
-use crate::mega_client::{MegaClient, Node};
-use crate::public_link::PublicLink;
-use crate::session_persistence::{self, DownloadSessionRecord, SESSION_FILE, StopReason};
-use crate::update_check::{self, ReleaseInfo, UpdateCheckError, UpdateStatus};
+use crate::app::update_check::{ReleaseInfo, UpdateCheckError, UpdateStatus};
+use crate::config::{CONFIG_FILE, Config, DEFAULT_DOWNLOAD_DIR, data_dir};
+use crate::mega_client::{MegaClient, Node, PublicLink};
+use crate::session::persistence::{self, DownloadSessionRecord, SESSION_FILE, StopReason};
 use crate::worker::mega_client::mega_builder;
 use crate::{
     Download, MegaFile, NodeKind, RunnerMessage, SessionEvent, TransferOutcome, TransferSession,
@@ -30,6 +28,7 @@ mod helpers;
 mod metrics;
 mod screens;
 mod styles;
+mod update_check;
 
 pub(crate) const MONOSPACE: Font = Font {
     family: Family::Name("Inconsolata"),
@@ -75,7 +74,7 @@ impl App {
         let launch_dir = env::current_dir().unwrap_or_default();
         let (config, mut error_modal) = Config::new(&data_dir, &launch_dir);
         if !config.persist_download_sessions
-            && let Err(error) = session_persistence::remove_from(&data_dir.join(SESSION_FILE))
+            && let Err(error) = persistence::remove_from(&data_dir.join(SESSION_FILE))
         {
             error_modal.get_or_insert_with(|| {
                 format!("Failed to remove disabled download session: {error}")
@@ -320,7 +319,7 @@ impl App {
                 let session_file = self.session_file.clone();
                 Task::perform(
                     async move {
-                        session_persistence::store(&session_file, &records)
+                        persistence::store(&session_file, &records)
                             .map_err(|error| error.to_string())
                     },
                     Message::CloseSnapshotFinished,
@@ -672,18 +671,15 @@ impl App {
             return;
         }
         let records: Vec<_> = self.download_records.values().cloned().collect();
-        if let Err(error) = session_persistence::store(&self.session_file, &records) {
+        if let Err(error) = persistence::store(&self.session_file, &records) {
             self.error_modal = Some(format!("Failed to save download session: {error}"));
         }
     }
 
-    fn records_to_save(&self) -> Result<Vec<DownloadSessionRecord>, session_persistence::Error> {
+    fn records_to_save(&self) -> Result<Vec<DownloadSessionRecord>, persistence::Error> {
         let mut records = self.download_records.clone();
         if self.restore_pending {
-            merge_download_records(
-                &mut records,
-                session_persistence::load_from(&self.session_file)?,
-            );
+            merge_download_records(&mut records, persistence::load_from(&self.session_file)?);
         }
         Ok(records.into_values().collect())
     }
@@ -730,7 +726,7 @@ impl App {
     }
 
     fn remove_persisted_session(&mut self) {
-        if let Err(error) = session_persistence::remove_from(&self.session_file) {
+        if let Err(error) = persistence::remove_from(&self.session_file) {
             self.error_modal = Some(format!("Failed to remove download session: {error}"));
         }
     }
@@ -805,8 +801,7 @@ async fn restore_downloads(
     mega: MegaClient,
     session_file: PathBuf,
 ) -> Result<RestoredDownloads, String> {
-    let records =
-        session_persistence::load_from(&session_file).map_err(|error| error.to_string())?;
+    let records = persistence::load_from(&session_file).map_err(|error| error.to_string())?;
     restore_records(&mega, records).await
 }
 

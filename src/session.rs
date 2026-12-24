@@ -1,6 +1,6 @@
 use crate::WorkerHandle;
 use crate::config::Config;
-use crate::local_name::{comparison_key, numbered};
+use crate::worker::file_name::{comparison_key, numbered};
 use crate::worker::{
     Download, DownloadDriver, RunnerMessage, TransferOutcome, WorkerPool, spawn_workers,
 };
@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc::Sender as TokioSender;
 use tokio_util::sync::CancellationToken;
+
+pub(crate) mod persistence;
 
 #[derive(Debug, Clone)]
 pub(crate) enum SessionEvent {
