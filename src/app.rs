@@ -3,10 +3,11 @@ use crate::app::helpers::*;
 use crate::app::screens::choose_files::QueuedDownload;
 use crate::app::screens::import::ImportedFiles;
 use crate::app::screens::*;
-use crate::config::{Config, DEFAULT_DOWNLOAD_DIR};
+use crate::app_folders::data_dir;
+use crate::config::{CONFIG_FILE, Config, DEFAULT_DOWNLOAD_DIR};
 use crate::mega_client::{MegaClient, Node};
 use crate::public_link::PublicLink;
-use crate::session_persistence::{self, DownloadSessionRecord, SESSION_PATH, StopReason};
+use crate::session_persistence::{self, DownloadSessionRecord, SESSION_FILE, StopReason};
 use crate::update_check::{self, ReleaseInfo, UpdateCheckError, UpdateStatus};
 use crate::worker::mega_client::mega_builder;
 use crate::{
@@ -18,6 +19,7 @@ use iced::time::every;
 use iced::widget::{Row, container, text};
 use iced::{Element, Font, Length, Subscription, Task, Theme, window};
 use std::collections::{HashMap, HashSet};
+use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
@@ -46,6 +48,7 @@ pub(crate) struct App {
     file_handles: HashSet<String>,
     download_records: HashMap<String, DownloadSessionRecord>,
     persist_download_sessions: bool,
+    config_file: PathBuf,
     session_file: PathBuf,
     restore_started: bool,
     /// Saved downloads are not loaded yet, or could not be loaded. The session
@@ -68,16 +71,18 @@ pub(crate) struct RestoredDownloads {
 impl App {
     fn new() -> (Self, Task<Message>) {
         // load config from disk, falling back to a default config if needed
-        let (config, mut error_modal) = Config::new();
+        let data_dir = data_dir();
+        let launch_dir = env::current_dir().unwrap_or_default();
+        let (config, mut error_modal) = Config::new(&data_dir, &launch_dir);
         if !config.persist_download_sessions
-            && let Err(error) = session_persistence::remove_from(Path::new(SESSION_PATH))
+            && let Err(error) = session_persistence::remove_from(&data_dir.join(SESSION_FILE))
         {
             error_modal.get_or_insert_with(|| {
                 format!("Failed to remove disabled download session: {error}")
             });
         }
 
-        let app = Self::from_config(config, error_modal);
+        let app = Self::from_config(config, &data_dir, error_modal);
         let task = if app.settings.config.check_for_updates {
             Self::check_for_updates(false)
         } else {
@@ -87,7 +92,7 @@ impl App {
         (app, task)
     }
 
-    fn from_config(mut config: Config, mut error_modal: Option<String>) -> Self {
+    fn from_config(mut config: Config, data_dir: &Path, mut error_modal: Option<String>) -> Self {
         let persist_download_sessions = config.persist_download_sessions;
         // build the mega client, falling back to default config if needed
         let mega = loop {
@@ -111,7 +116,8 @@ impl App {
             file_handles: HashSet::new(),
             download_records: HashMap::new(),
             persist_download_sessions,
-            session_file: PathBuf::from(SESSION_PATH),
+            config_file: data_dir.join(CONFIG_FILE),
+            session_file: data_dir.join(SESSION_FILE),
             restore_started: false,
             // The window can close before the restore even begins.
             restore_pending: persist_download_sessions,
@@ -217,7 +223,7 @@ impl App {
                     match choose_files.update(
                         msg,
                         &session_handles,
-                        self.settings.config.download_dir(),
+                        &self.settings.config.download_dir(),
                     ) {
                         ChooseFilesAction::None => Task::none(),
                         ChooseFilesAction::QueueDownloads(downloads) => {
@@ -363,7 +369,11 @@ impl App {
             }
             Message::Settings(msg) => match self.settings.update(msg) {
                 SettingsAction::None => Task::none(),
-                SettingsAction::ConfigSaved => {
+                SettingsAction::SaveConfig => {
+                    if let Err(error) = self.settings.config.save(&self.config_file) {
+                        self.error_modal = Some(format!("Failed to save configuration: {error}"));
+                        return Task::none();
+                    }
                     self.persist_download_sessions = self.settings.config.persist_download_sessions;
                     if !self.persist_download_sessions {
                         self.restore_pending = false;

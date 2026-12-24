@@ -1,4 +1,4 @@
-use crate::config::{Config, prepare_download_dir};
+use crate::config::{Config, DEFAULT_DOWNLOAD_DIR, prepare_download_dir};
 use crate::input_files::{parse_proxy, read_lines, read_proxies};
 use crate::mega_client::{MegaClient, NodeKind, mega_builder};
 use crate::public_link::PublicLink;
@@ -275,7 +275,8 @@ fn merge_config_with_args(args: &CliArgs) -> Result<Config> {
     if let Some(min_retry_delay) = args.min_retry_delay_duration() {
         base_config.min_retry_delay = min_retry_delay;
     }
-    base_config.download_dir = args.output.clone();
+    let output = args.output.clone();
+    base_config.download_dir = Some(output.unwrap_or_else(|| DEFAULT_DOWNLOAD_DIR.into()));
     base_config.proxies = args.requested_proxies()?;
     base_config.proxy_mode = args.selected_proxy_mode(base_config.proxies.len())?;
 
@@ -307,14 +308,14 @@ async fn run_cli(args: CliArgs) -> Result<bool> {
     let client = mega_builder(&config)?;
 
     let folder = config.download_dir();
-    let (downloads, failed_links) = load_downloads(&client, &links, folder).await;
+    let (downloads, failed_links) = load_downloads(&client, &links, &folder).await;
     if downloads.is_empty() {
         if failed_links == 0 {
             println!("No downloadable files found");
         }
         return Ok(failed_links == 0);
     }
-    prepare_download_dir(folder)
+    prepare_download_dir(&folder)
         .with_context(|| format!("Cannot save files in {}", folder.display()))?;
 
     println!("Starting download of {} file(s)", downloads.len());

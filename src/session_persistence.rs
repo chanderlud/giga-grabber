@@ -6,8 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Relative to the directory the app was started in.
-pub(crate) const SESSION_PATH: &str = "download-session.json";
+pub(crate) const SESSION_FILE: &str = "download-session.json";
 const FORMAT_VERSION: u32 = 1;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -298,7 +297,7 @@ mod tests {
     #[test]
     fn records_written_by_1_4_3_still_load() {
         let temp = TempDir::new().expect("temp dir");
-        let path = temp.path().join(SESSION_PATH);
+        let path = temp.path().join(SESSION_FILE);
         std::fs::write(
             &path,
             r#"{"version":1,"records":[{"source_url":"https://mega.nz/file/example#key","node_handle":"node-handle","destination_dir":"downloads/2026","expected_size":42}]}"#,
@@ -336,7 +335,7 @@ mod tests {
     #[test]
     fn save_and_load_round_trip_only_safe_fields() {
         let temp = TempDir::new().expect("temp dir");
-        let path = temp.path().join(SESSION_PATH);
+        let path = temp.path().join(SESSION_FILE);
         let records = vec![record()];
 
         save_to(&path, &records).expect("save session");
@@ -354,7 +353,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let temp = TempDir::new().expect("temp dir");
-        let path = temp.path().join(SESSION_PATH);
+        let path = temp.path().join(SESSION_FILE);
 
         save_to(&path, &[record()]).expect("save session");
 
@@ -371,7 +370,7 @@ mod tests {
     #[test]
     fn saving_replaces_an_existing_session_file() {
         let temp = TempDir::new().expect("temp dir");
-        let path = temp.path().join(SESSION_PATH);
+        let path = temp.path().join(SESSION_FILE);
         let mut replacement = record();
         replacement.node_handle = "replacement-node-handle".to_string();
         replacement.destination_dir = PathBuf::from("downloads/restored");
@@ -395,7 +394,7 @@ mod tests {
     #[test]
     fn missing_session_loads_empty_and_remove_is_idempotent() {
         let temp = TempDir::new().expect("temp dir");
-        let path = temp.path().join(SESSION_PATH);
+        let path = temp.path().join(SESSION_FILE);
 
         assert!(load_from(&path).expect("load missing session").is_empty());
         remove_from(&path).expect("remove missing session");
@@ -404,7 +403,7 @@ mod tests {
     #[test]
     fn corrupt_session_is_backed_up_before_error() {
         let temp = TempDir::new().expect("temp dir");
-        let path = temp.path().join(SESSION_PATH);
+        let path = temp.path().join(SESSION_FILE);
         std::fs::write(&path, b"not json").expect("write corrupt session");
 
         assert!(matches!(load_from(&path), Err(Error::Json(_))));
@@ -423,7 +422,7 @@ mod tests {
     #[test]
     fn unknown_version_is_backed_up_before_error() {
         let temp = TempDir::new().expect("temp dir");
-        let path = temp.path().join(SESSION_PATH);
+        let path = temp.path().join(SESSION_FILE);
         std::fs::write(&path, br#"{"version":99,"records":[]}"#).expect("write unknown version");
 
         assert!(matches!(

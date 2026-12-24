@@ -13,6 +13,7 @@ cbc = { version = "0.2", features = ["alloc"] }
 cipher = "0.5"
 clap = { version = "4.5", features = ["derive"] }
 ctr = "0.10"
+dirs = "7"
 fastrand = "2"
 futures = "0.3"
 iced = { version = "0.14", optional = true, features = ["tokio", "canvas", "svg", "advanced"] }

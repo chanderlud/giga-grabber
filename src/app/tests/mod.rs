@@ -1,6 +1,7 @@
 use crate::RunnerMessage;
 use crate::app::{App, Message};
 use crate::config::Config;
+use std::path::Path;
 use std::time::Duration;
 use tokio::sync::mpsc::{Receiver, channel};
 use tokio::time::timeout;
@@ -12,7 +13,7 @@ mod stopped_downloads;
 
 fn test_app(config: Config) -> (App, Receiver<RunnerMessage>) {
     let (sender, receiver) = channel(64);
-    let mut app = App::from_config(config, None);
+    let mut app = App::from_config(config, Path::new(""), None);
     app.runner_sender = Some(sender);
     (app, receiver)
 }

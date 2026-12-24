@@ -1,4 +1,7 @@
 use crate::ProxyMode;
+use crate::app_folders::default_download_dir;
+#[cfg(feature = "gui")]
+use crate::launch_folder_import;
 #[cfg(feature = "gui")]
 pub(crate) use display::*;
 #[cfg(feature = "gui")]
@@ -30,7 +33,9 @@ pub(crate) const MIN_MAX_WORKERS: usize = 1;
 pub(crate) const MAX_MAX_WORKERS: usize = 10;
 pub(crate) const MIN_CONCURRENCY: usize = 1;
 pub(crate) const MAX_CONCURRENCY: usize = 100;
-/// Relative to the directory the app was started in.
+pub(crate) const CONFIG_FILE: &str = "config.json";
+/// Default of the CLI, and of the GUI up to version 1.5. Relative to the
+/// directory the program was started in.
 pub(crate) const DEFAULT_DOWNLOAD_DIR: &str = "downloads";
 
 #[derive(Debug)]
@@ -122,26 +127,29 @@ impl Default for Config {
 }
 
 impl Config {
-    pub(crate) fn new() -> (Self, Option<String>) {
-        match Config::load() {
+    /// Loads the config from the data folder. On the first launch it is imported
+    /// from the launch folder, or created when there is none.
+    #[cfg(feature = "gui")]
+    pub(crate) fn new(data_dir: &Path, launch_dir: &Path) -> (Self, Option<String>) {
+        let config_path = data_dir.join(CONFIG_FILE);
+        match Config::load(&config_path) {
             Ok(config) => (config, None),
             Err(Error::Io(ref io_error)) if io_error.kind() == ErrorKind::NotFound => {
-                // expected on first launch: create & persist defaults
-                (save_default(), None)
+                launch_folder_import::import(launch_dir, data_dir)
+                    .unwrap_or_else(|| (save_default(&config_path), None))
             }
             Err(load_error) => {
                 error!("Failed to load config: {load_error}");
 
-                let config_path = Path::new("config.json");
                 if config_path.exists() {
-                    let candidate = config_backup_path();
-                    if let Err(error) = std::fs::copy(config_path, &candidate) {
+                    let candidate = config_backup_path(&config_path);
+                    if let Err(error) = std::fs::copy(&config_path, &candidate) {
                         error!("Failed to copy config file: {error}");
                     }
                 }
 
                 (
-                    save_default(),
+                    save_default(&config_path),
                     Some("Failed to load config from disk, applying default options".to_string()),
                 )
             }
@@ -149,8 +157,8 @@ impl Config {
     }
 
     /// load config from file if possible
-    fn load() -> Result<Self> {
-        let path = Path::new("config.json");
+    #[cfg(feature = "gui")]
+    pub(crate) fn load(path: &Path) -> Result<Self> {
         let file = File::open(path)?;
         let mut config: Config = serde_json::from_reader(file)?;
         config.normalize();
@@ -159,17 +167,17 @@ impl Config {
     }
 
     /// save config to file
-    pub(crate) fn save(&self) -> Result<()> {
-        let path = Path::new("config.json");
+    #[cfg(feature = "gui")]
+    pub(crate) fn save(&self, path: &Path) -> Result<()> {
         let file = File::create(path)?;
         serde_json::to_writer_pretty(file, self)?;
         Ok(())
     }
 
-    pub(crate) fn download_dir(&self) -> &Path {
+    pub(crate) fn download_dir(&self) -> PathBuf {
         self.download_dir
-            .as_deref()
-            .unwrap_or(Path::new(DEFAULT_DOWNLOAD_DIR))
+            .clone()
+            .unwrap_or_else(default_download_dir)
     }
 
     pub(crate) fn weighted_concurrency_budget(&self) -> usize {
@@ -363,18 +371,20 @@ pub(crate) fn prepare_download_dir(folder: &Path) -> io::Result<()> {
     std::fs::remove_file(probe)
 }
 
-fn config_backup_path() -> PathBuf {
+#[cfg(feature = "gui")]
+fn config_backup_path(config_path: &Path) -> PathBuf {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    PathBuf::from(format!("config.json.backup.{}", timestamp))
+    config_path.with_file_name(format!("{CONFIG_FILE}.backup.{timestamp}"))
 }
 
-fn save_default() -> Config {
+#[cfg(feature = "gui")]
+fn save_default(config_path: &Path) -> Config {
     let mut config = Config::default();
     config.normalize();
-    if let Err(save_error) = config.save() {
+    if let Err(save_error) = config.save(config_path) {
         error!("Failed to save default config: {save_error}",);
     }
     config

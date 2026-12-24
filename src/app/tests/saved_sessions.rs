@@ -333,14 +333,14 @@ async fn stopped_downloads_return_after_a_restart_and_can_all_be_retried() {
 #[test]
 fn closing_before_the_restore_begins_keeps_the_saved_session() {
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let mut app = App::from_config(
+    let app = App::from_config(
         Config {
             persist_download_sessions: true,
             ..Config::default()
         },
+        temp.path(),
         None,
     );
-    app.session_file = temp.path().join("download-session.json");
     let saved = DownloadSessionRecord {
         source_url: "https://mega.nz/file/saved#key".to_string(),
         node_handle: "saved".to_string(),
