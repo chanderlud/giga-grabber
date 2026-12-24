@@ -4,12 +4,12 @@ use crate::app::components::metric_graph;
 use crate::app::helpers::UrlStatus;
 use crate::app::screens::X_ICON;
 use crate::app::styles;
+use crate::config::proxies::{parse_proxy, read_proxies};
 use crate::config::{
     Config, GraphColors, GraphHeight, GraphPlacement, GraphStyle, GraphWindow, LayoutPreset,
     LayoutToggle, MAX_CONCURRENCY, MAX_MAX_WORKERS, MIN_CONCURRENCY, MIN_MAX_WORKERS,
     prepare_download_dir,
 };
-use crate::input_files::{parse_proxy, read_proxies};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     Column, Row, button, checkbox, container, pick_list, scrollable, slider, space, svg, text,
@@ -102,7 +102,7 @@ pub(crate) enum Message {
 
 pub(crate) enum Action {
     None,
-    ConfigSaved,
+    SaveConfig,
     RebuildRequired(Config),
     ShowError(String),
     CheckForUpdates,
@@ -201,10 +201,8 @@ impl Settings {
                 self.config.normalize();
                 if let Err(message) = self.config.validate() {
                     Action::ShowError(message)
-                } else if let Err(error) = self.config.save() {
-                    Action::ShowError(format!("Failed to save configuration: {}", error))
                 } else {
-                    Action::ConfigSaved
+                    Action::SaveConfig
                 }
             }
             Message::ResetConfig => {
@@ -549,13 +547,11 @@ impl Settings {
                 ),
             );
 
-        // The default folder is relative, so show where files really go.
         let folder = self.config.download_dir();
-        let shown_folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
         let downloads = Column::new()
             .spacing(SETTING_SPACING)
             .push(
-                text(shown_folder.display().to_string())
+                text(folder.display().to_string())
                     .size(13)
                     .wrapping(text::Wrapping::WordOrGlyph)
                     .width(Length::Fill),

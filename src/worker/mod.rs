@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::worker::mega_client::{MegaClient, Node};
+use crate::worker::client::{MegaClient, Node};
 use crate::{MegaFile, WorkerHandle};
 use log::error;
 use std::error::Error;
@@ -17,8 +17,8 @@ use tokio::time::{Instant, sleep};
 use tokio::{select, spawn};
 use tokio_util::sync::CancellationToken;
 
-mod file_mac;
-pub(crate) mod mega_client;
+pub(crate) mod client;
+pub(crate) mod naming;
 mod pool;
 pub(crate) use pool::WorkerPool;
 
@@ -534,6 +534,9 @@ async fn worker<D: DownloadDriver>(
                 }
 
                 let (client, _permit) = select! {
+                    // A cancelled download must not start when capacity frees up
+                    // at the same moment.
+                    biased;
                     _ = cancellation_token.cancelled() => break,
                     _ = download.stop.cancelled() => {
                         report_outcome(&runner, download, TransferOutcome::Cancelled).await?;
@@ -559,6 +562,7 @@ async fn worker<D: DownloadDriver>(
 
                 let partial_path = download.partial_path();
                 let result = select! {
+                    biased;
                     // abort entire worker when canceled
                     _ = cancellation_token.cancelled() => break,
                     // abort download when individually stopped

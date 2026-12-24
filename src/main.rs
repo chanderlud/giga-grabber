@@ -1,9 +1,9 @@
 #[cfg(feature = "gui")]
 use crate::app::build_app;
 use crate::cli::CliArgs;
-use crate::local_name::{local_name, unique_local_names};
-use crate::mega_client::{MegaClient, Node, NodeKind};
-use crate::public_link::PublicLink;
+use crate::client::{MegaClient, Node, NodeKind, PublicLink};
+use crate::config::data_dir;
+use crate::worker::naming::{local_name, unique_local_names};
 use anyhow::Context;
 use clap::Parser;
 use log::LevelFilter;
@@ -12,6 +12,8 @@ use std::collections::{HashMap, HashSet};
 #[cfg(feature = "gui")]
 use std::env;
 use std::fmt::Display;
+use std::fs::{self, File, OpenOptions};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -20,14 +22,11 @@ use tokio::task::JoinHandle;
 mod app;
 mod cli;
 mod config;
-mod input_files;
-mod local_name;
-mod public_link;
 mod session;
-mod session_persistence;
-#[cfg(feature = "gui")]
-mod update_check;
 mod worker;
+
+/// A log larger than this is set aside when the program starts.
+const MAX_LOG_SIZE: u64 = 5 * 1024 * 1024;
 
 type WorkerHandle = JoinHandle<anyhow::Result<()>>;
 pub(crate) use session::*;
@@ -144,11 +143,36 @@ impl<'a> Iterator for FileIter<'a> {
     }
 }
 
+/// Logs warnings and panics to the data folder. The program also works without a log.
+fn start_logging() {
+    let folder = data_dir();
+    match open_log(&folder) {
+        Ok(file) => {
+            simple_logging::log_to(file, LevelFilter::Warn);
+            log_panics::init();
+        }
+        Err(error) => eprintln!(
+            "Warning: cannot write a log to {}: {error}",
+            folder.display()
+        ),
+    }
+}
+
+/// Opens the log for appending, because every running copy of the program shares it.
+fn open_log(folder: &Path) -> io::Result<File> {
+    fs::create_dir_all(folder)?;
+    let path = folder.join("giga-grabber.log");
+    if fs::metadata(&path).is_ok_and(|log| log.len() > MAX_LOG_SIZE) {
+        // Another copy may hold the log open. It is moved on a later start then.
+        let _ = fs::rename(&path, folder.join("giga-grabber.old.log"));
+    }
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
 /// main entry point which runs the Iced UI
 #[cfg(feature = "gui")]
 fn main() -> iced::Result {
-    simple_logging::log_to_file("giga-grabber.log", LevelFilter::Warn).unwrap();
-    log_panics::init();
+    start_logging();
 
     let mut args = env::args();
     let _exe = args.next(); // skip program name
@@ -165,8 +189,7 @@ fn main() -> iced::Result {
 
 #[cfg(not(feature = "gui"))]
 fn main() {
-    simple_logging::log_to_file("giga-grabber.log", LevelFilter::Warn).unwrap();
-    log_panics::init();
+    start_logging();
 
     // CLI-only build always runs in CLI mode
     std::process::exit(cli::main(CliArgs::parse()))
@@ -270,7 +293,7 @@ fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{MegaFile, format_wait};
-    use crate::mega_client::tests::{file_node, folder_node};
+    use crate::client::tests::{file_node, folder_node};
     use std::collections::HashSet;
     use std::path::PathBuf;
     use std::time::Duration;

@@ -1,6 +1,7 @@
 //! Runs the built program the way a script would.
 
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 fn giga_grabber(arguments: &[&str]) -> Output {
@@ -8,11 +9,18 @@ fn giga_grabber(arguments: &[&str]) -> Output {
 }
 
 fn giga_grabber_with_input(arguments: &[&str], input: &str) -> Output {
-    // The program writes its log to the working directory.
-    let folder = tempfile::tempdir().expect("working directory");
+    let launch_folder = tempfile::tempdir().expect("working directory");
+    let home = tempfile::tempdir().expect("home folder");
+    run_in(launch_folder.path(), home.path(), arguments, input)
+}
+
+/// Windows ignores the home folder given here and always uses the real one.
+fn run_in(launch_folder: &Path, home: &Path, arguments: &[&str], input: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_giga_grabber"))
         .args(arguments)
-        .current_dir(folder.path())
+        .current_dir(launch_folder)
+        .env("HOME", home)
+        .env_remove("XDG_DATA_HOME")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -89,4 +97,31 @@ fn the_output_folder_is_not_created_when_nothing_can_be_downloaded() {
 
     assert_eq!(output.status.code(), Some(1));
     assert!(!output_folder.exists());
+}
+
+#[test]
+fn nothing_is_written_to_the_launch_folder() {
+    let launch_folder = tempfile::tempdir().expect("working directory");
+    let home = tempfile::tempdir().expect("home folder");
+
+    let output = run_in(launch_folder.path(), home.path(), &["not a link"], "");
+
+    assert_eq!(output.status.code(), Some(1));
+    let written: Vec<_> = std::fs::read_dir(launch_folder.path()).unwrap().collect();
+    assert!(written.is_empty(), "{written:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_program_runs_when_its_log_cannot_be_written() {
+    let launch_folder = tempfile::tempdir().expect("working directory");
+    let home = launch_folder.path().join("home");
+    std::fs::write(&home, "not a folder").expect("block the home folder");
+
+    let output = run_in(launch_folder.path(), &home, &["https://example.com/a"], "");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("cannot write a log"), "{stderr}");
+    assert!(stderr.contains("unsupported MEGA URL"), "{stderr}");
 }

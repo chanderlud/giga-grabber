@@ -143,7 +143,7 @@ impl TransferMetrics {
 #[cfg(test)]
 mod tests {
     use super::{HISTORY_CAPACITY, Metric, TransferMetrics};
-    use crate::mega_client::tests::file_node;
+    use crate::client::tests::file_node;
     use crate::{Download, MegaFile};
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};

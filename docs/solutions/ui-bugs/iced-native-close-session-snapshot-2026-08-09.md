@@ -63,5 +63,5 @@ Iced 0.14 enables `exit_on_close_request` by default. With that setting enabled,
 ## Related Issues
 
 - `src/app.rs` - application builder and close-message state machine.
-- `src/session_persistence.rs` - atomic session-file writer.
+- `src/session/persistence.rs` - atomic session-file writer.
 - `docs/solutions/design-patterns/iced-update-check-settings-layout-2026-06-10.md` - related Iced `Task::perform` guidance.

@@ -63,7 +63,7 @@ pub(crate) enum RunnerMessage {
 
 With that contract in place:
 
-- `src/cli.rs` creates one `TransferSession`, feeds it downloads, and renders progress from returned `SessionEvent`s.
+- `src/cli/mod.rs` creates one `TransferSession`, feeds it downloads, and renders progress from returned `SessionEvent`s.
 - `src/app.rs` stores `Option<TransferSession<MegaClient>>`, appends newly chosen downloads into the current session, normally clears it after `SessionEvent::Drained`, and also aborts it immediately when the user explicitly stops work.
 - `src/session.rs` tests the lifecycle directly instead of pushing every scenario through full CLI or GUI integration.
 
@@ -114,4 +114,4 @@ The tests in `src/session.rs` are part of the guidance too. If a lifecycle rule 
 - `docs/ideation/2026-04-18-open-ideation.md` - earlier "engine-first core with thin surfaces" direction that this work realized
 - `src/session.rs` - session ownership, event mapping, and lifecycle tests
 - `src/worker/mod.rs` - session-scoped runner messages
-- `src/cli.rs` and `src/app.rs` - thin surface integrations over the shared core
+- `src/cli/mod.rs` and `src/app.rs` - thin surface integrations over the shared core

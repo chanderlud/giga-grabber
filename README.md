@@ -88,6 +88,19 @@ Hide the parts of the downloads page you don't need, choose a layout preset, sty
 ### Settings
 ![Graph settings with a live preview](https://chanchan.dev/cdn-cgi/image/width=828,fit=scale-down,format=auto/images/projects/giga-grabber/settings-graphs-v1.4.1.png)
 
+## Where Files Are Kept
+The app saves downloads in `Giga Grabber` inside your Downloads folder, unless you choose another folder in the settings. The CLI saves them in `downloads` inside the current directory, unless you use `--output`.
+
+The settings, saved downloads and log are kept in one folder:
+
+| System | Folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\giga-grabber` |
+| macOS | `~/Library/Application Support/giga-grabber` |
+| Linux | `~/.local/share/giga-grabber` |
+
+Version 1.5.0 and earlier kept these files in the folder the app was started in. To bring them along, start the new version from that folder the first time. Your downloads then keep going to the same place as before.
+
 ## Verify Release Provenance
 Release binaries include GitHub Actions build provenance. After downloading a release asset, verify it with the GitHub CLI:
 

@@ -1,7 +1,7 @@
 //! Tests for the worker and the helpers shared with session, CLI and app tests.
 
 use crate::MegaFile;
-use crate::mega_client::tests::file_node;
+use crate::client::tests::file_node;
 use crate::worker::{Download, PauseState, RunnerMessage};
 use fake_driver::{DriverAction, FakeDriver};
 use std::collections::VecDeque;

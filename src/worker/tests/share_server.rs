@@ -1,8 +1,8 @@
 //! A local stand-in for MEGA's servers that offers one shared folder.
 
 use super::mega_server::{Request, encrypt_ctr_zero_key, respond};
-use crate::mega_client::MegaClient;
-use crate::mega_client::tests::listed_item;
+use crate::client::MegaClient;
+use crate::client::tests::listed_item;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io;

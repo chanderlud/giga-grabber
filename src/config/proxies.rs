@@ -1,4 +1,5 @@
-//! Text files with one link or proxy per line.
+//! Proxy addresses and the lists they are read from, with one entry per line.
+//! The CLI reads its lists of links in the same way.
 
 use anyhow::{Context, Result, bail};
 use std::io::{self, Read};

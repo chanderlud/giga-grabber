@@ -5,9 +5,9 @@ use crate::app::screens::HomeMessage;
 use crate::app::screens::choose_files::QueuedDownload;
 use crate::app::screens::home::tests::stopped_statuses;
 use crate::app::{App, Message, restore_downloads, restore_records, retain_download_records};
+use crate::client::tests::file_node;
 use crate::config::Config;
-use crate::mega_client::tests::file_node;
-use crate::session_persistence::{self, DownloadSessionRecord, StopReason};
+use crate::session::persistence::{self, DownloadSessionRecord, StopReason};
 use crate::worker::tests::mega_server::{MegaServer, damaged, recording, recording_download};
 use crate::worker::tests::share_server::{ShareServer, link};
 use crate::{Download, MegaFile};
@@ -124,7 +124,7 @@ fn closing_keeps_saved_downloads_only_while_they_are_still_being_restored() {
     };
     let (mut app, _receiver) = test_app(Config::default());
     app.session_file = temp.path().join("download-session.json");
-    session_persistence::store(&app.session_file, &[record("saved")]).expect("save session");
+    persistence::store(&app.session_file, &[record("saved")]).expect("save session");
     app.download_records
         .insert("queued".to_string(), record("queued"));
     let handles = |app: &App| {
@@ -237,7 +237,7 @@ async fn failed_downloads_are_saved_when_a_session_ends() {
     .expect("queue download");
     run_until_drained(&mut app, &mut receiver).await;
 
-    let saved = session_persistence::load_from(&app.session_file).expect("load session");
+    let saved = persistence::load_from(&app.session_file).expect("load session");
     let [record] = saved.as_slice() else {
         panic!("expected one record, got {saved:?}");
     };
@@ -280,7 +280,7 @@ async fn stopped_downloads_return_after_a_restart_and_can_all_be_retried() {
     app.session_file = temp.path().join("download-session.json");
     // The unverified copy itself has been deleted since the last run.
     let missing_copy = output.join("Live/damaged.txt.unverified");
-    session_persistence::store(
+    persistence::store(
         &app.session_file,
         &[
             record(
@@ -333,14 +333,14 @@ async fn stopped_downloads_return_after_a_restart_and_can_all_be_retried() {
 #[test]
 fn closing_before_the_restore_begins_keeps_the_saved_session() {
     let temp = tempfile::TempDir::new().expect("temp dir");
-    let mut app = App::from_config(
+    let app = App::from_config(
         Config {
             persist_download_sessions: true,
             ..Config::default()
         },
+        temp.path(),
         None,
     );
-    app.session_file = temp.path().join("download-session.json");
     let saved = DownloadSessionRecord {
         source_url: "https://mega.nz/file/saved#key".to_string(),
         node_handle: "saved".to_string(),
@@ -350,7 +350,7 @@ fn closing_before_the_restore_begins_keeps_the_saved_session() {
         expected_size: 8_192,
         stopped: None,
     };
-    session_persistence::store(&app.session_file, std::slice::from_ref(&saved)).expect("save");
+    persistence::store(&app.session_file, std::slice::from_ref(&saved)).expect("save");
 
     // The window closes before the runner is ready, so nothing was restored.
     assert!(app.runner_sender.is_none());
@@ -373,6 +373,9 @@ async fn blocked_destinations_do_not_hide_saved_downloads() {
     std::fs::create_dir_all(music.join("Live/intro.txt")).unwrap();
     let blocked = temp.path().join("blocked");
     std::fs::write(&blocked, b"not a folder").unwrap();
+    // Windows reports a folder like the one above as missing, but no system
+    // can look up a path with a NUL character.
+    let unreadable = temp.path().join("unreadable\0");
     let failed = Some(StopReason::Failed("Cannot save".to_string()));
     let record = |handle: &str, output_root: &Path, stopped| DownloadSessionRecord {
         source_url: link(""),
@@ -389,7 +392,7 @@ async fn blocked_destinations_do_not_hide_saved_downloads() {
         vec![
             record("folder", &music, failed.clone()),
             record("parent", &blocked, failed),
-            record("unfinished", &blocked, None),
+            record("unfinished", &unreadable, None),
             record("ordinary", &music, None),
         ],
     )

@@ -2,7 +2,9 @@
 
 - `src/worker/` contains the Mega downloader worker code.
 - `src/app/` contains the Iced GUI code.
-- `src/cli.rs` contains the CLI code.
+- `src/cli/` contains the CLI code.
+- `src/config/` contains the settings, app folders and proxy parsing.
+- `src/session/` contains the transfer session shared by the GUI and CLI, and saved downloads.
 - `docs/solutions/` stores documented solutions to past problems and practices, organized by category with YAML frontmatter (`module`, `tags`, `problem_type`); relevant when implementing or debugging in documented areas.
 - `docs/CONCEPTS.md` stores shared project vocabulary and is the only canonical location for concepts documentation.
 
@@ -18,7 +20,7 @@ Pick the smallest layout that fits:
 | Situation | Layout | Example |
 | --- | --- | --- |
 | A few short tests for one file | Inline `mod tests { ... }` at the end of that file | `src/app/metrics.rs` |
-| Tests for a module that has a folder, or an inline module that has outgrown its file | `tests.rs` in the module's folder | `src/app/tests.rs`, `src/worker/mega_client/tests.rs` |
+| Tests for a module that has a folder, or an inline module that has outgrown its file | `tests.rs` in the module's folder | `src/app/tests.rs`, `src/worker/client/tests.rs` |
 | Many tests that cover several topics | `tests/` folder with a `mod.rs` and one file per topic | `src/session/tests/`, `src/worker/tests/` |
 | Running the built program | Cargo integration test in the top-level `tests/` folder | `tests/cli.rs` |
 

@@ -32,7 +32,7 @@ Issue chanderlud/giga-grabber#26 added latest-version checking to the Rust/Iced 
 
 The final branch separates the work into four concerns:
 
-- `src/update_check.rs` owns GitHub release fetching and version comparison.
+- `src/app/update_check.rs` owns GitHub release fetching and version comparison.
 - `src/config.rs` persists the user's automatic-check preference without breaking existing `config.json` files.
 - `src/app.rs` schedules async checks, decides which results are silent or visible, and owns modal state.
 - `src/app/screens/settings.rs` and `src/app/components/modal.rs` present the settings controls and update modal.
@@ -252,7 +252,7 @@ button(" Open release ")
 ## Related
 
 - chanderlud/giga-grabber#26 - original feature request for latest-version checking, notification, settings toggle, and manual check button.
-- `src/update_check.rs` - GitHub API fetch, `v`-prefix normalization, version comparison, and tests.
+- `src/app/update_check.rs` - GitHub API fetch, `v`-prefix normalization, version comparison, and tests.
 - `src/config.rs` - persisted `check_for_updates` defaulting.
 - `src/app.rs` and `src/app/helpers.rs` - Iced task routing, app-owned modal state, and message definitions.
 - `src/app/screens/settings.rs` - final-row settings placement and fixed-width action button.
