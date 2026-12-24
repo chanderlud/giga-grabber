@@ -89,6 +89,27 @@ async fn a_blocked_folder_fails_its_download_and_lets_others_finish() {
 }
 
 #[tokio::test]
+async fn a_folder_in_place_of_the_file_is_not_a_finished_download() {
+    let temp = TempDir::new().expect("temp dir");
+    std::fs::create_dir(temp.path().join("Course")).expect("create folder");
+    let download = make_download("Course", 4, temp.path().to_path_buf());
+    let (mut session, driver, mut receiver) = start_session(vec![], immediate_retries(1));
+
+    session.add_downloads([download]).expect("queue");
+    let outcomes = outcomes(&mut session, &mut receiver).await;
+    session.finish().await;
+
+    let [(_, TransferOutcome::Failed(reason))] = outcomes.as_slice() else {
+        panic!("expected a failure, got {outcomes:?}");
+    };
+    assert!(
+        reason.contains("a folder named Course is in the way"),
+        "{reason}"
+    );
+    assert_eq!(driver.call_count(), 0);
+}
+
+#[tokio::test]
 async fn a_download_recovers_when_its_folder_becomes_available() {
     let temp = TempDir::new().expect("temp dir");
     let folder = temp.path().join("Season 1");

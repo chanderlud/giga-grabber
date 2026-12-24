@@ -27,9 +27,38 @@ pub(crate) fn file_node(handle: impl Into<String>, name: impl Into<String>, size
 /// A file whose downloaded contents must match the given ones.
 pub(crate) fn file_node_with_contents(handle: &str, name: &str, contents: &[u8]) -> Node {
     let mut node = file_node(handle, name, contents.len() as u64);
-    let file_mac = FileMac::read(contents, &[0; 16], &[0; 8], &CancellationToken::new());
-    node.file_mac = Some(file_mac.expect("read contents").value());
+    node.file_mac = Some(zero_key_mac(contents));
     node
+}
+
+fn zero_key_mac(contents: &[u8]) -> [u8; 8] {
+    FileMac::read(contents, &[0; 16], &[0; 8], &CancellationToken::new())
+        .expect("read contents")
+        .value()
+}
+
+/// One item of a shared folder the way MEGA's API lists it. Files are encrypted
+/// with a key of zeros, and items without contents are folders.
+pub(crate) fn listed_item(
+    share_key: &[u8; 16],
+    handle: &str,
+    parent: &str,
+    name: &str,
+    contents: Option<&[u8]>,
+) -> serde_json::Value {
+    let key = match contents {
+        Some(contents) => build_file_key_material([0; 16], [0; 8], zero_key_mac(contents)),
+        None => vec![0; 16],
+    };
+    json!({
+        "t": if contents.is_some() { 0 } else { 1 },
+        "a": encrypt_attrs(&[0; 16], name),
+        "h": handle,
+        "p": parent,
+        "k": make_key_field(handle, share_key, &key),
+        "s": contents.map(<[u8]>::len),
+        "ts": 1_766_000_000,
+    })
 }
 
 pub(crate) fn folder_node(handle: impl Into<String>, name: impl Into<String>) -> Node {
@@ -333,16 +362,13 @@ async fn fetch_public_folder_includes_and_skips_nodes_by_candidate_attr_results(
 
     let (origin, fixture_task) = spawn_single_cs_fixture(cs_payload).await;
     let client = MegaClient::new(reqwest::Client::new(), origin);
-    let parsed = ParsedPublicLink {
-        kind: PublicLinkKind::Folder,
-        node_id: root_handle.to_string(),
-        node_key: URL_SAFE_NO_PAD
-            .decode(root_key_b64)
-            .expect("decode root key"),
-    };
+    let link = PublicLink::parse(&format!(
+        "https://mega.nz/folder/{root_handle}#{root_key_b64}"
+    ))
+    .expect("parse link");
 
     let nodes = client
-        .fetch_public_folder(parsed)
+        .fetch_public_nodes(&link)
         .await
         .expect("fetch public folder");
 

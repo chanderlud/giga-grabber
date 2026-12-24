@@ -2,26 +2,26 @@
 use crate::app::build_app;
 use crate::cli::CliArgs;
 use crate::local_name::{local_name, unique_local_names};
-#[cfg(feature = "gui")]
-use crate::mega_client::MegaClient;
-use crate::mega_client::{Node, NodeKind};
+use crate::mega_client::{MegaClient, Node, NodeKind};
+use crate::public_link::PublicLink;
+use anyhow::Context;
 use clap::Parser;
 use log::LevelFilter;
-#[cfg(feature = "gui")]
-use log::error;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 #[cfg(feature = "gui")]
 use std::env;
 use std::fmt::Display;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio::task::JoinHandle;
 
 #[cfg(feature = "gui")]
 mod app;
 mod cli;
 mod config;
+mod input_files;
 mod local_name;
+mod public_link;
 mod session;
 mod session_persistence;
 #[cfg(feature = "gui")]
@@ -91,6 +91,25 @@ impl MegaFile {
         self
     }
 
+    /// Saves this item directly in the download folder, without the folders
+    /// that contain it in the share.
+    fn at_top_level(self) -> Self {
+        let parent = self.file_path.clone();
+        self.relative_to(&parent)
+    }
+
+    fn relative_to(mut self, folder: &Path) -> Self {
+        if let Ok(relative) = self.file_path.strip_prefix(folder) {
+            self.file_path = relative.to_path_buf();
+        }
+        self.children = self
+            .children
+            .into_iter()
+            .map(|child| child.relative_to(folder))
+            .collect();
+        self
+    }
+
     fn iter(&self) -> FileIter<'_> {
         FileIter { stack: vec![self] }
     }
@@ -152,23 +171,21 @@ fn main() {
     std::process::exit(cli::main(CliArgs::parse()))
 }
 
-/// load the nodes of a mega folder producing an array of MegaFile
-/// each MegaFile is prepared to become a Download
-#[cfg(feature = "gui")]
-async fn get_files(
-    mega: MegaClient,
-    url: String,
-    index: usize,
-) -> Result<(Vec<MegaFile>, usize), usize> {
-    let nodes = mega.fetch_public_nodes(&url).await.map_err(|error| {
-        error!("Error fetching files: {error:?}");
-        index
-    })?; // get all nodes
+/// Loads the files a link points to. Each MegaFile is ready to become a Download.
+async fn fetch_files(mega: &MegaClient, link: &PublicLink) -> anyhow::Result<Vec<MegaFile>> {
+    // Names are assigned across the whole share first, so an item gets the same
+    // name whether it is downloaded on its own or with everything around it.
+    let files = build_file_tree(&mega.fetch_public_nodes(link).await?);
+    let Some(handle) = link.selected() else {
+        return Ok(files);
+    };
 
-    // build a file structure for each root node using an optimized index
-    let files = build_file_tree(&nodes);
-
-    Ok((files, index))
+    let selected = files
+        .iter()
+        .flat_map(MegaFile::iter)
+        .find(|file| file.node.handle == handle)
+        .with_context(|| format!("the shared folder has no item with ID {handle}"))?;
+    Ok(vec![selected.clone().at_top_level()])
 }
 
 /// Build a tree of `MegaFile`s from a flat `HashMap` of nodes in O(n)

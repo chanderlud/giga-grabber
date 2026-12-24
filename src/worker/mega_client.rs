@@ -1,5 +1,6 @@
 use crate::ProxyMode;
 use crate::config::Config;
+use crate::public_link::{LinkTarget, PublicLink};
 use crate::worker::{
     ChecksumMismatchError, Download, OutOfBandwidthError, PauseState, file_mac::FileMac,
 };
@@ -59,20 +60,6 @@ pub(crate) struct Node {
     pub(crate) root_handle: String,
 }
 
-/// What kind of public link this is
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PublicLinkKind {
-    File,
-    Folder,
-}
-
-/// Struct used internally for URL parsing
-struct ParsedPublicLink {
-    kind: PublicLinkKind,
-    node_id: String,
-    node_key: Vec<u8>,
-}
-
 /// How one attempt to transfer a file ended without an error.
 enum TransferEnd {
     Paused,
@@ -103,17 +90,15 @@ impl MegaClient {
         self.id_counter.fetch_add(1, Ordering::SeqCst)
     }
 
-    /// Fetch all nodes from a MEGA public link (file or folder)
-    ///
-    /// Supported formats:
-    /// - https://mega.nz/file/{node_id}#{node_key}
-    /// - https://mega.nz/folder/{node_id}#{node_key}
-    pub(crate) async fn fetch_public_nodes(&self, url: &str) -> Result<HashMap<String, Node>> {
-        let parsed = parse_public_link(url)?;
-
-        match parsed.kind {
-            PublicLinkKind::File => self.fetch_public_file(parsed).await,
-            PublicLinkKind::Folder => self.fetch_public_folder(parsed).await,
+    /// Fetch all nodes from a MEGA public link. For a link to one item inside a
+    /// shared folder, this is the whole share.
+    pub(crate) async fn fetch_public_nodes(
+        &self,
+        link: &PublicLink,
+    ) -> Result<HashMap<String, Node>> {
+        match &link.target {
+            LinkTarget::File { key } => self.fetch_public_file(&link.id, *key).await,
+            LinkTarget::Folder { key, .. } => self.fetch_public_folder(&link.id, *key).await,
         }
     }
 
@@ -336,14 +321,11 @@ impl MegaClient {
         Ok((resp.download_url, resp.size))
     }
 
-    async fn fetch_public_file(&self, parsed: ParsedPublicLink) -> Result<HashMap<String, Node>> {
-        if parsed.node_key.len() != 32 {
-            bail!(
-                "unexpected file key size {}, expected 32 bytes",
-                parsed.node_key.len()
-            );
-        }
-
+    async fn fetch_public_file(
+        &self,
+        id: &str,
+        mut key: [u8; 32],
+    ) -> Result<HashMap<String, Node>> {
         // For a pure file link, we call `g` once to get attrs + size.
         let url = {
             let mut url = self.origin.join("cs")?;
@@ -356,7 +338,7 @@ impl MegaClient {
         let request = ApiRequest::Download {
             g: 1,
             ssl: 2,
-            p: Some(parsed.node_id.clone()),
+            p: Some(id.to_string()),
             n: None,
         };
 
@@ -389,7 +371,6 @@ impl MegaClient {
 
         let file: DownloadResponse = serde_json::from_value(value)?;
 
-        let mut key = parsed.node_key.clone();
         unmerge_key_mac(&mut key);
 
         let (aes_key_bytes, rest) = key.split_at(16);
@@ -408,7 +389,7 @@ impl MegaClient {
 
         let node = Node {
             name,
-            handle: parsed.node_id.clone(),
+            handle: id.to_string(),
             parent: None,
             kind: NodeKind::File,
             size: file.size,
@@ -416,7 +397,7 @@ impl MegaClient {
             aes_key,
             aes_iv: Some(aes_iv),
             file_mac: Some(file_mac),
-            root_handle: parsed.node_id,
+            root_handle: id.to_string(),
         };
 
         let mut map = HashMap::new();
@@ -425,19 +406,16 @@ impl MegaClient {
         Ok(map)
     }
 
-    async fn fetch_public_folder(&self, parsed: ParsedPublicLink) -> Result<HashMap<String, Node>> {
-        if parsed.node_key.len() != 16 {
-            bail!(
-                "unexpected folder key size {}, expected 16 bytes",
-                parsed.node_key.len()
-            );
-        }
-
+    async fn fetch_public_folder(
+        &self,
+        id: &str,
+        root_key: [u8; 16],
+    ) -> Result<HashMap<String, Node>> {
         let url = {
             let mut url = self.origin.join("cs")?;
             let mut qp = url.query_pairs_mut();
             qp.append_pair("id", self.next_request_id().to_string().as_str());
-            qp.append_pair("n", parsed.node_id.as_str());
+            qp.append_pair("n", id);
             drop(qp);
             url
         };
@@ -474,14 +452,8 @@ impl MegaClient {
 
         let mut nodes_map: HashMap<String, Node> = HashMap::new();
 
-        let root_key: [u8; 16] = parsed
-            .node_key
-            .as_slice()
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("unexpected folder key size after validation"))?;
-
         let mut share_keys: HashMap<String, [u8; 16]> = HashMap::new();
-        share_keys.insert(parsed.node_id.clone(), root_key);
+        share_keys.insert(id.to_string(), root_key);
 
         for entry in &resp.ok {
             let mut decoded = match URL_SAFE_NO_PAD.decode(&entry.key) {
@@ -518,7 +490,7 @@ impl MegaClient {
         // so the per-node helper doesn't re-sort on every call.
         let mut share_key_handles: Vec<&str> = share_keys.keys().map(String::as_str).collect();
         share_key_handles.sort_unstable();
-        if let Some(root_idx) = share_key_handles.iter().position(|h| *h == parsed.node_id) {
+        if let Some(root_idx) = share_key_handles.iter().position(|h| *h == id) {
             share_key_handles.swap(0, root_idx);
         }
 
@@ -609,7 +581,7 @@ impl MegaClient {
                 aes_key,
                 aes_iv,
                 file_mac,
-                root_handle: parsed.node_id.clone(),
+                root_handle: id.to_string(),
             };
 
             nodes_map.insert(node.handle.clone(), node);
@@ -762,38 +734,6 @@ pub(crate) fn mega_builder(config: &Config) -> Result<MegaClient> {
 
     let origin = Url::parse(DEFAULT_API_ORIGIN)?;
     Ok(MegaClient::new(http_client, origin))
-}
-
-/// Parse public MEGA link: file/folder, node id, raw key bytes
-fn parse_public_link(url: &str) -> Result<ParsedPublicLink> {
-    const PREFIX: &str = "https://mega.nz/";
-    if !url.starts_with(PREFIX) {
-        bail!("unsupported MEGA URL: {}", url);
-    }
-    let payload = &url[PREFIX.len()..];
-
-    let (kind, rest) = match payload.split_once('/') {
-        Some(("file", rest)) => (PublicLinkKind::File, rest),
-        Some(("folder", rest)) => (PublicLinkKind::Folder, rest),
-        _ => bail!("invalid MEGA public URL format"),
-    };
-
-    let (node_id, key_part) = rest
-        .split_once('#')
-        .ok_or_else(|| anyhow::anyhow!("missing #key in MEGA URL"))?;
-
-    // For folder links that include a path, the part after '/' is path, which we ignore.
-    let key_str = key_part.split_once('/').map(|(k, _)| k).unwrap_or(key_part);
-
-    let node_key = URL_SAFE_NO_PAD
-        .decode(key_str)
-        .with_context(|| "invalid base64 key in MEGA URL")?;
-
-    Ok(ParsedPublicLink {
-        kind,
-        node_id: node_id.to_string(),
-        node_key,
-    })
 }
 
 /// AES-ECB decrypt `data` in-place using `key`

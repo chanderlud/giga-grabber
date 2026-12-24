@@ -87,8 +87,8 @@ impl<D: DownloadDriver> TransferSession<D> {
     ///
     /// Returns how many transfers were **newly** queued. Downloads whose `node.handle`
     /// already exists in this session are skipped (append is idempotent per handle).
-    /// A download that would share its output path with a live one, such as a file with
-    /// the same name from another link, is saved under a numbered name.
+    /// A download that would share its output path with another file or folder, such as
+    /// a file with the same name from another link, is saved under a numbered name.
     pub(crate) fn add_downloads(
         &mut self,
         downloads: impl IntoIterator<Item = Download>,
@@ -100,7 +100,15 @@ impl<D: DownloadDriver> TransferSession<D> {
         }
 
         let mut added = 0usize;
+        let downloads: Vec<Download> = downloads.into_iter().collect();
         let mut output_paths: HashSet<String> = self.transfers.values().map(output_key).collect();
+        // A file must not take the name of a folder that other files are saved in.
+        let folders: HashSet<String> = self
+            .transfers
+            .values()
+            .chain(&downloads)
+            .flat_map(folder_keys)
+            .collect();
 
         for mut download in downloads {
             if self.transfers.contains_key(&download.node.handle) {
@@ -109,7 +117,9 @@ impl<D: DownloadDriver> TransferSession<D> {
 
             let original_name = download.file_name.clone();
             let mut number = 0;
-            while !output_paths.insert(output_key(&download)) {
+            while folders.contains(&output_key(&download))
+                || !output_paths.insert(output_key(&download))
+            {
                 number += 1;
                 download.file_name = numbered(&original_name, number);
             }
@@ -246,6 +256,16 @@ struct WorkerState {
 
 fn output_key(download: &Download) -> String {
     comparison_key(&download.final_path().to_string_lossy())
+}
+
+/// Keys of the folders that hold a download.
+fn folder_keys(download: &Download) -> Vec<String> {
+    download
+        .final_path()
+        .ancestors()
+        .skip(1)
+        .map(|folder| comparison_key(&folder.to_string_lossy()))
+        .collect()
 }
 
 impl WorkerState {

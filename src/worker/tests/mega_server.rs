@@ -7,6 +7,7 @@ use crate::worker::Download;
 use aes::Aes128;
 use cipher::{KeyIvInit, StreamCipher};
 use ctr::Ctr128BE;
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -58,47 +59,78 @@ impl MegaServer {
         stream: TcpStream,
         responses: &[Vec<u8>],
         supports_ranges: bool,
-    ) -> std::io::Result<()> {
+    ) -> io::Result<()> {
         let mut stream = BufReader::new(stream);
-        let mut request = String::new();
-        while !request.ends_with("\r\n\r\n") {
-            if stream.read_line(&mut request).await? == 0 {
-                return Ok(());
-            }
-        }
-        let request = request.to_ascii_lowercase();
-        let header = |name: &str| {
-            let line = request.lines().find_map(|line| line.strip_prefix(name))?;
-            line.trim().trim_end_matches('-').parse::<usize>().ok()
+        let Some(request) = Request::read(&mut stream).await? else {
+            return Ok(());
         };
 
-        let (status, body) = if request.starts_with("post /cs") {
-            let mut command = vec![0; header("content-length:").unwrap_or(0)];
-            stream.read_exact(&mut command).await?;
+        if request.is_command() {
             let reply = format!(
                 r#"[{{"g":"{}file","s":{},"at":"QQ"}}]"#,
                 self.origin,
                 responses[0].len()
             );
-            ("200 OK", reply.into_bytes())
-        } else {
-            let index = self.file_requests.fetch_add(1, Ordering::SeqCst);
-            let contents = &responses[index.min(responses.len() - 1)];
-            match header("range: bytes=") {
-                Some(start) if supports_ranges => {
-                    ("206 Partial Content", contents[start..].to_vec())
-                }
-                _ => ("200 OK", contents.clone()),
+            return respond(&mut stream, "200 OK", reply.as_bytes()).await;
+        }
+
+        let index = self.file_requests.fetch_add(1, Ordering::SeqCst);
+        let contents = &responses[index.min(responses.len() - 1)];
+        match request.number_after("range: bytes=") {
+            Some(start) if supports_ranges => {
+                respond(&mut stream, "206 Partial Content", &contents[start..]).await
             }
-        };
-        let head = format!(
-            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
-        stream.write_all(head.as_bytes()).await?;
-        stream.write_all(&body).await?;
-        stream.flush().await
+            _ => respond(&mut stream, "200 OK", contents).await,
+        }
     }
+}
+
+/// An HTTP request from the MEGA client.
+pub(super) struct Request {
+    pub(super) head: String,
+    pub(super) body: Vec<u8>,
+}
+
+impl Request {
+    pub(super) async fn read(stream: &mut BufReader<TcpStream>) -> io::Result<Option<Self>> {
+        let mut request = Self {
+            head: String::new(),
+            body: Vec::new(),
+        };
+        while !request.head.ends_with("\r\n\r\n") {
+            if stream.read_line(&mut request.head).await? == 0 {
+                return Ok(None);
+            }
+        }
+        request.body = vec![0; request.number_after("content-length:").unwrap_or(0)];
+        stream.read_exact(&mut request.body).await?;
+        Ok(Some(request))
+    }
+
+    /// Whether this is an API command and not a file download.
+    pub(super) fn is_command(&self) -> bool {
+        self.head.starts_with("POST /cs")
+    }
+
+    fn number_after(&self, header: &str) -> Option<usize> {
+        let head = self.head.to_ascii_lowercase();
+        let value = head.lines().find_map(|line| line.strip_prefix(header))?;
+        value.trim().trim_end_matches('-').parse().ok()
+    }
+}
+
+pub(super) async fn respond(
+    stream: &mut BufReader<TcpStream>,
+    status: &str,
+    body: &[u8],
+) -> io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body).await?;
+    stream.flush().await
 }
 
 /// Three megabytes, so a resumed download rewinds to a point inside the file.

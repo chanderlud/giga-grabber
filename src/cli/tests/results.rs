@@ -1,54 +1,10 @@
-use super::{CliArgs, download_files, merge_config_with_args};
-use crate::ProxyMode;
-use crate::config::Config;
-use crate::worker::tests::fake_driver::{DriverAction, FakeDriver};
+//! What a run reports when it ends.
+
+use super::{driver, sequential};
+use crate::cli::download_files;
+use crate::worker::tests::fake_driver::DriverAction;
 use crate::worker::tests::make_download;
-use clap::Parser;
-use std::collections::VecDeque;
-use std::time::Duration;
 use tempfile::TempDir;
-
-const URL: &str = "https://mega.nz/file/QaUz1JqS#key";
-
-fn driver(actions: Vec<DriverAction>) -> FakeDriver {
-    FakeDriver::new(VecDeque::from(actions))
-}
-
-/// One worker, so files take the driver's actions in order.
-fn sequential() -> Config {
-    Config {
-        max_workers: 1,
-        max_retries: 1,
-        min_retry_delay: Duration::ZERO,
-        max_retry_delay: Duration::ZERO,
-        ..Config::default()
-    }
-}
-
-fn proxy_mode(options: &[&str]) -> anyhow::Result<ProxyMode> {
-    let args = CliArgs::parse_from(["giga_grabber", URL].iter().chain(options));
-    merge_config_with_args(&args).map(|config| config.proxy_mode)
-}
-
-#[test]
-fn proxies_are_used_unless_the_mode_says_otherwise() {
-    let first = ["--proxies", "http://10.0.0.1:3128"];
-    let second = ["--proxies", "socks5://10.0.0.2:1080"];
-
-    assert_eq!(proxy_mode(&[]).unwrap(), ProxyMode::None);
-    assert_eq!(proxy_mode(&first).unwrap(), ProxyMode::Single);
-    assert_eq!(
-        proxy_mode(&[first, second].concat()).unwrap(),
-        ProxyMode::Random
-    );
-    assert_eq!(
-        proxy_mode(&[&["--proxy-mode", "single"][..], &first, &second].concat()).unwrap(),
-        ProxyMode::Single
-    );
-    let error = proxy_mode(&[&["--proxy-mode", "none"][..], &first].concat()).unwrap_err();
-    assert!(error.to_string().contains("--proxy-mode none"), "{error}");
-    assert!(proxy_mode(&["--proxy-mode", "random"]).is_err());
-}
 
 #[tokio::test]
 async fn a_run_with_a_failed_file_is_not_a_success() {
