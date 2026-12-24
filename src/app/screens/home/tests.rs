@@ -2,7 +2,7 @@ use super::{Home, Message};
 use crate::app::metrics::Metric;
 use crate::mega_client::tests::file_node;
 use crate::{Download, MegaFile};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const MB: u64 = 1_048_576;
@@ -30,8 +30,8 @@ fn bulk_control_resumes_when_all_visible_downloads_are_paused() {
         file_node("paused-second", "second.bin", 2_048),
         PathBuf::from("downloads"),
     );
-    let first_download = Download::new(&first_file);
-    let second_download = Download::new(&second_file);
+    let first_download = Download::new(&first_file, Path::new("downloads"));
+    let second_download = Download::new(&second_file, Path::new("downloads"));
     first_download.pause();
     second_download.pause();
     let mut home = Home::new();
@@ -55,8 +55,8 @@ fn bulk_control_pauses_when_all_visible_downloads_are_running() {
         PathBuf::from("downloads"),
     );
     let mut home = Home::new();
-    home.add_active_download(Download::new(&first_file));
-    home.add_active_download(Download::new(&second_file));
+    home.add_active_download(Download::new(&first_file, Path::new("downloads")));
+    home.add_active_download(Download::new(&second_file, Path::new("downloads")));
 
     assert!(matches!(
         home.bulk_control_message(),
@@ -70,7 +70,7 @@ fn graph_history_ignores_restored_bytes_and_keeps_progress_from_finished_downloa
         file_node("tclTk38", "Python3.8_TclTk_1a5d0099c3.7z", 8 * MB),
         PathBuf::from("PythonXP/Old"),
     );
-    let download = Download::new(&file);
+    let download = Download::new(&file, Path::new("downloads"));
     // Bytes already on disk from a previous session are not new throughput.
     download.set_downloaded(2 * MB);
     let mut home = Home::new();
@@ -95,7 +95,7 @@ fn cancel_all_clears_graph_history() {
         file_node("venv38", "Python3.8_venv.7z", 4 * MB),
         PathBuf::from("PythonXP"),
     );
-    let download = Download::new(&file);
+    let download = Download::new(&file, Path::new("downloads"));
     let mut home = Home::new();
     home.add_active_download(download.clone());
     download.set_downloaded(MB);
@@ -118,11 +118,11 @@ fn bulk_control_pauses_when_visible_downloads_are_mixed() {
         file_node("running", "running.bin", 2_048),
         PathBuf::from("downloads"),
     );
-    let paused_download = Download::new(&paused_file);
+    let paused_download = Download::new(&paused_file, Path::new("downloads"));
     paused_download.pause();
     let mut home = Home::new();
     home.add_active_download(paused_download);
-    home.add_active_download(Download::new(&running_file));
+    home.add_active_download(Download::new(&running_file, Path::new("downloads")));
 
     assert!(matches!(
         home.bulk_control_message(),

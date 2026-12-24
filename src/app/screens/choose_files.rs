@@ -7,6 +7,7 @@ use iced::alignment::Vertical;
 use iced::widget::*;
 use iced::{Element, Length, Theme};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 pub(crate) struct ChooseFiles {
     files: Vec<ImportedFiles>,
@@ -52,7 +53,12 @@ impl ChooseFiles {
         self.files.extend(files);
     }
 
-    pub(crate) fn update(&mut self, message: Message, active_handles: &HashSet<String>) -> Action {
+    pub(crate) fn update(
+        &mut self,
+        message: Message,
+        active_handles: &HashSet<String>,
+        download_dir: &Path,
+    ) -> Action {
         match message {
             Message::ToggleFile(item) => {
                 // insert an entry for the file in the filter
@@ -91,7 +97,7 @@ impl ChooseFiles {
                     .filter(|(file, _)| *self.file_filter.get(&file.node.handle).unwrap_or(&true))
                     .filter(|(file, _)| !active_handles.contains(&file.node.handle))
                     .map(|(file, source_url)| QueuedDownload {
-                        download: Download::new(file),
+                        download: Download::new(file, download_dir),
                         source_url: source_url.clone(),
                     })
                     .collect();

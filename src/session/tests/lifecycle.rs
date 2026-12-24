@@ -6,6 +6,7 @@ use crate::worker::tests::{
     make_download, make_driver, next_message, wait_for_driver_calls, wait_for_paused,
 };
 use crate::worker::{Download, RunnerMessage, TransferOutcome};
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -203,7 +204,7 @@ async fn test_pausing_before_queueing_keeps_restored_download_paused() {
     )
     .await
     .expect("write durable partial");
-    let download = Download::restore(&file)
+    let download = Download::restore(&file, Path::new("downloads"))
         .await
         .expect("inspect restored download")
         .expect("final file must not exist");
@@ -265,9 +266,13 @@ async fn test_session_out_of_bandwidth_pauses_tracked_downloads() {
         .add_downloads(vec![first.clone(), second.clone()])
         .expect("queue downloads");
 
+    // The worker pauses a transfer before it reports the limit.
+    first.pause();
     let events = session.handle_runner_message(RunnerMessage::OutOfBandwidth {
         session_id: session.id,
+        handle: first.node.handle.clone(),
         error: "MEGA is out of bandwidth".to_string(),
+        retry_after: None,
     });
 
     assert!(matches!(

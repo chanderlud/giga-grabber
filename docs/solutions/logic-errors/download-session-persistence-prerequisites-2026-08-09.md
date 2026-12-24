@@ -55,6 +55,8 @@ if records.is_empty() {
 
 On startup, load the records, refetch their public source nodes, validate the node handle, kind, and expected size, then call `Download::restore`. That constructor pauses valid restored downloads and derives displayed progress from the partial file length.
 
+Since 1.5, records of failed and unverified downloads stay when a session drains and carry the reason in `stopped`. On close, the session file is merged with the records in memory only while a restore is unfinished. Merging it later would bring back downloads the user cancelled or dismissed.
+
 ## Why This Works
 
 The session file represents durable transfer identity, not volatile worker state. Accepted handles prevent records for rejected queue entries. Terminal and drained cleanup prevent replaying completed work, while a failed source refetch initially retains a retryable record. Restore verifies the stored handle, file kind, and expected size before reconstructing a download. The partial file remains the source of truth for resumable progress.

@@ -7,8 +7,10 @@ use crate::worker::{
 use anyhow::Context;
 use log::error;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc::Sender as TokioSender;
 use tokio_util::sync::CancellationToken;
 
@@ -19,6 +21,21 @@ pub(crate) enum SessionEvent {
     Error(String),
     OutOfBandwidth(String),
     Drained,
+}
+
+/// Used when MEGA does not say how long its limit lasts, as in MEGA's own SDK.
+const DEFAULT_QUOTA_WAIT: Duration = Duration::from_secs(60 * 60);
+const MIN_QUOTA_WAIT: Duration = Duration::from_secs(60);
+const MAX_QUOTA_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Downloads paused by MEGA's bandwidth limit and when to try them again.
+/// Downloads the user paused are not part of it.
+struct QuotaWait {
+    /// Wall-clock time, so a computer that was asleep resumes when it wakes up.
+    resume_at: SystemTime,
+    handles: HashSet<String>,
+    /// Downloads the user is trying again before the wait is over.
+    resumed_by_user: HashSet<String>,
 }
 
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
@@ -32,6 +49,8 @@ pub(crate) struct TransferSession<D: DownloadDriver> {
     worker: Option<WorkerState>,
     transfers: HashMap<String, Download>,
     active_handles: HashSet<String>,
+    quota_wait: Option<QuotaWait>,
+    paused_by_user: HashSet<String>,
 }
 
 impl<D: DownloadDriver> TransferSession<D> {
@@ -47,6 +66,8 @@ impl<D: DownloadDriver> TransferSession<D> {
             worker: None,
             transfers: HashMap::new(),
             active_handles: HashSet::new(),
+            quota_wait: None,
+            paused_by_user: HashSet::new(),
         }
     }
 
@@ -101,13 +122,25 @@ impl<D: DownloadDriver> TransferSession<D> {
 
         let mut added = 0usize;
         let downloads: Vec<Download> = downloads.into_iter().collect();
-        let mut output_paths: HashSet<String> = self.transfers.values().map(output_key).collect();
+        let mut roots = HashMap::new();
+        let mut output_path = |download: &Download| {
+            roots
+                .entry(download.output_root.clone())
+                .or_insert_with_key(|root| resolve_folder(root))
+                .join(&download.file_path)
+                .join(&download.file_name)
+        };
+        let mut output_paths: HashSet<String> = self
+            .transfers
+            .values()
+            .map(|download| path_key(&output_path(download)))
+            .collect();
         // A file must not take the name of a folder that other files are saved in.
         let folders: HashSet<String> = self
             .transfers
             .values()
             .chain(&downloads)
-            .flat_map(folder_keys)
+            .flat_map(|download| folder_keys(&output_path(download)))
             .collect();
 
         for mut download in downloads {
@@ -117,11 +150,22 @@ impl<D: DownloadDriver> TransferSession<D> {
 
             let original_name = download.file_name.clone();
             let mut number = 0;
-            while folders.contains(&output_key(&download))
-                || !output_paths.insert(output_key(&download))
-            {
+            loop {
+                let key = path_key(&output_path(&download));
+                if !folders.contains(&key) && output_paths.insert(key) {
+                    break;
+                }
                 number += 1;
                 download.file_name = numbered(&original_name, number);
+            }
+
+            // MEGA would refuse it as well, so it waits with the others.
+            if let Some(wait) = &mut self.quota_wait
+                && SystemTime::now() < wait.resume_at
+                && !download.is_paused()
+            {
+                download.pause();
+                wait.handles.insert(download.node.handle.clone());
             }
 
             self.download_sender
@@ -160,6 +204,10 @@ impl<D: DownloadDriver> TransferSession<D> {
                 outcome,
             } if session_id == self.id => {
                 self.active_handles.remove(&handle);
+                self.paused_by_user.remove(&handle);
+                if let Some(wait) = &mut self.quota_wait {
+                    wait.handles.remove(&handle);
+                }
                 if let Some(download) = self.transfers.remove(&handle) {
                     events.push(SessionEvent::TransferTerminal(Box::new(download), outcome));
                 }
@@ -170,9 +218,22 @@ impl<D: DownloadDriver> TransferSession<D> {
             RunnerMessage::Error { session_id, error } if session_id == self.id => {
                 events.push(SessionEvent::Error(error))
             }
-            RunnerMessage::OutOfBandwidth { session_id, error } if session_id == self.id => {
-                self.pause_all_transfers();
-                events.push(SessionEvent::OutOfBandwidth(error));
+            RunnerMessage::OutOfBandwidth {
+                session_id,
+                handle,
+                error,
+                retry_after,
+            } if session_id == self.id => {
+                // The worker pauses a transfer before it reports the limit. One
+                // that is no longer paused was resumed since, so the report is old.
+                let is_current = self.transfers.get(&handle).is_some_and(Download::is_paused);
+                if is_current {
+                    // Every running transfer reports the same limit.
+                    if self.quota_wait.is_none() {
+                        events.push(SessionEvent::OutOfBandwidth(error));
+                    }
+                    self.wait_for_quota(handle, retry_after);
+                }
             }
             RunnerMessage::Finished if self.transfers.is_empty() => {
                 events.push(SessionEvent::Drained);
@@ -242,9 +303,81 @@ impl<D: DownloadDriver> TransferSession<D> {
         }
     }
 
-    fn pause_all_transfers(&self) {
-        for download in self.transfers.values() {
-            download.pause();
+    /// Pauses everything that runs or is queued after one transfer hit the limit.
+    fn wait_for_quota(&mut self, limited_handle: String, retry_after: Option<Duration>) {
+        let resume_after =
+            |wait: Duration| SystemTime::now() + wait.clamp(MIN_QUOTA_WAIT, MAX_QUOTA_WAIT);
+        let wait = self.quota_wait.get_or_insert_with(|| QuotaWait {
+            resume_at: resume_after(retry_after.unwrap_or(DEFAULT_QUOTA_WAIT)),
+            handles: HashSet::new(),
+            resumed_by_user: HashSet::new(),
+        });
+        if let Some(retry_after) = retry_after {
+            wait.resume_at = wait.resume_at.max(resume_after(retry_after));
+        }
+
+        wait.resumed_by_user.remove(&limited_handle);
+        if !self.paused_by_user.contains(&limited_handle) {
+            wait.handles.insert(limited_handle);
+        }
+        for (handle, download) in &self.transfers {
+            if !download.is_paused() && !wait.resumed_by_user.contains(handle) {
+                download.pause();
+                wait.handles.insert(handle.clone());
+            }
+        }
+    }
+
+    /// When downloads paused by the bandwidth limit can be tried again, and how
+    /// many there are.
+    pub(crate) fn quota_wait(&self) -> Option<(SystemTime, usize)> {
+        let wait = self.quota_wait.as_ref()?;
+        (!wait.handles.is_empty()).then_some((wait.resume_at, wait.handles.len()))
+    }
+
+    /// Resumes the downloads once the wait is over. Returns whether it was.
+    pub(crate) fn resume_after_quota(&mut self, now: SystemTime) -> bool {
+        let is_over = self
+            .quota_wait
+            .as_ref()
+            .is_some_and(|wait| now >= wait.resume_at);
+        if is_over {
+            self.end_quota_wait();
+        }
+        is_over
+    }
+
+    /// Resumes everything the bandwidth limit paused, including queued downloads.
+    pub(crate) fn end_quota_wait(&mut self) {
+        let Some(wait) = self.quota_wait.take() else {
+            return;
+        };
+        for handle in &wait.handles {
+            if let Some(download) = self.transfers.get(handle) {
+                download.resume();
+            }
+        }
+    }
+
+    /// Remembers that the user paused a download, so only the user resumes it.
+    /// Reports from its worker can arrive later than this.
+    #[cfg(feature = "gui")]
+    pub(crate) fn note_user_pause(&mut self, handle: &str) {
+        self.paused_by_user.insert(handle.to_string());
+        if let Some(wait) = &mut self.quota_wait {
+            wait.handles.remove(handle);
+            wait.resumed_by_user.remove(handle);
+        }
+    }
+
+    /// Remembers that the user resumed a download. It runs until MEGA refuses
+    /// it again, whatever other transfers report.
+    #[cfg(feature = "gui")]
+    pub(crate) fn note_user_resume(&mut self, handle: &str) {
+        self.paused_by_user.remove(handle);
+        if let Some(wait) = &mut self.quota_wait {
+            wait.handles.remove(handle);
+            wait.resumed_by_user.insert(handle.to_string());
         }
     }
 }
@@ -254,18 +387,21 @@ struct WorkerState {
     cancel: CancellationToken,
 }
 
-fn output_key(download: &Download) -> String {
-    comparison_key(&download.final_path().to_string_lossy())
+fn path_key(path: &Path) -> String {
+    comparison_key(&path.to_string_lossy())
 }
 
-/// Keys of the folders that hold a download.
-fn folder_keys(download: &Download) -> Vec<String> {
-    download
-        .final_path()
-        .ancestors()
-        .skip(1)
-        .map(|folder| comparison_key(&folder.to_string_lossy()))
-        .collect()
+/// Keys of the folders that hold a file.
+fn folder_keys(file: &Path) -> Vec<String> {
+    file.ancestors().skip(1).map(path_key).collect()
+}
+
+/// One spelling for a folder that can be written in several ways, such as
+/// "downloads" and its full path.
+fn resolve_folder(folder: &Path) -> PathBuf {
+    std::fs::canonicalize(folder)
+        .or_else(|_| std::path::absolute(folder))
+        .unwrap_or_else(|_| folder.to_path_buf())
 }
 
 impl WorkerState {
@@ -281,4 +417,4 @@ impl WorkerState {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

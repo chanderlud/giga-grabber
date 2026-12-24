@@ -1,4 +1,5 @@
 use super::*;
+use crate::worker::tests::make_download;
 use cbc::Encryptor;
 use cipher::{BlockCipherEncrypt, BlockModeEncrypt, KeyIvInit};
 use serde_json::json;
@@ -384,4 +385,27 @@ async fn fetch_public_folder_includes_and_skips_nodes_by_candidate_attr_results(
         .await
         .expect("fixture join timeout")
         .expect("fixture join panic");
+}
+
+#[tokio::test]
+async fn an_exhausted_limit_is_recognized_in_api_replies() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    for (reply, expected) in [
+        ("[-17]", Some(None)),
+        (r#"[{"e":-17,"tl":600}]"#, Some(Some(600))),
+        ("[-9]", None),
+    ] {
+        let (origin, _server) = spawn_single_cs_fixture(reply.to_string()).await;
+        let client = MegaClient::new(reqwest::Client::new(), origin);
+        let download = make_download("limited.iso", 1024, temp.path().to_path_buf());
+
+        let error = client
+            .download_file(&download, &temp.path().join("limited.iso.partial"))
+            .await
+            .expect_err("the request must fail");
+
+        let limit = error.downcast_ref::<OutOfBandwidthError>();
+        let retry_after = limit.map(|limit| limit.retry_after.map(|wait| wait.as_secs()));
+        assert_eq!(retry_after, expected, "{reply}");
+    }
 }

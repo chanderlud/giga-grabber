@@ -1,10 +1,10 @@
-use crate::config::Config;
+use crate::config::{Config, prepare_download_dir};
 use crate::input_files::{parse_proxy, read_lines, read_proxies};
 use crate::mega_client::{MegaClient, NodeKind, mega_builder};
 use crate::public_link::PublicLink;
 use crate::{
     Download, DownloadDriver, MegaFile, ProxyMode, RunnerMessage, SessionEvent, TransferOutcome,
-    TransferSession, fetch_files, format_size,
+    TransferSession, fetch_files, format_size, format_wait,
 };
 use anyhow::{Context, Result, bail};
 use clap::Parser;
@@ -13,9 +13,10 @@ use log::error;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
+use tokio::select;
 use tokio::sync::mpsc::channel;
 use url::Url;
 
@@ -42,6 +43,15 @@ pub(crate) struct CliArgs {
         help = "Text file with one MEGA link per line, or - to read from standard input"
     )]
     pub(crate) input_file: Option<PathBuf>,
+
+    /// Folder to save files in
+    #[arg(
+        short,
+        long,
+        value_name = "DIR",
+        help = "Folder to save files in, created when missing (default: downloads)"
+    )]
+    pub(crate) output: Option<PathBuf>,
 
     /// Maximum number of concurrent download workers (1-10, default: 10)
     #[arg(
@@ -95,6 +105,21 @@ pub(crate) struct CliArgs {
         help = "Text file with one proxy per line. An address without a scheme is an HTTP proxy"
     )]
     pub(crate) proxy_file: Option<PathBuf>,
+
+    /// Wait for MEGA's bandwidth limit to end and continue
+    #[arg(
+        long,
+        help = "Wait for MEGA's bandwidth limit to end and continue, which can take hours"
+    )]
+    pub(crate) wait_for_quota: bool,
+}
+
+/// What a run does when it reaches MEGA's bandwidth limit.
+#[derive(Debug, Clone, Copy)]
+enum LimitPolicy {
+    Stop,
+    /// Continue when the limit ends, according to this clock.
+    Wait(fn() -> SystemTime),
 }
 
 /// A link the user asked for and where it came from.
@@ -250,6 +275,7 @@ fn merge_config_with_args(args: &CliArgs) -> Result<Config> {
     if let Some(min_retry_delay) = args.min_retry_delay_duration() {
         base_config.min_retry_delay = min_retry_delay;
     }
+    base_config.download_dir = args.output.clone();
     base_config.proxies = args.requested_proxies()?;
     base_config.proxy_mode = args.selected_proxy_mode(base_config.proxies.len())?;
 
@@ -280,16 +306,24 @@ async fn run_cli(args: CliArgs) -> Result<bool> {
     let links = args.requested_links()?;
     let client = mega_builder(&config)?;
 
-    let (downloads, failed_links) = load_downloads(&client, &links).await;
+    let folder = config.download_dir();
+    let (downloads, failed_links) = load_downloads(&client, &links, folder).await;
     if downloads.is_empty() {
         if failed_links == 0 {
             println!("No downloadable files found");
         }
         return Ok(failed_links == 0);
     }
+    prepare_download_dir(folder)
+        .with_context(|| format!("Cannot save files in {}", folder.display()))?;
 
     println!("Starting download of {} file(s)", downloads.len());
-    let summary = download_files(client, config, downloads).await?;
+    let policy = if args.wait_for_quota {
+        LimitPolicy::Wait(SystemTime::now)
+    } else {
+        LimitPolicy::Stop
+    };
+    let summary = download_files(client, config, downloads, policy).await?;
 
     for failure in &summary.failed {
         eprintln!("Failed: {failure}");
@@ -308,7 +342,11 @@ async fn run_cli(args: CliArgs) -> Result<bool> {
 /// Loads the files behind each link and reports the links that do not work.
 /// Files that several links share are listed once. Returns the downloads and
 /// how many links failed.
-async fn load_downloads(client: &MegaClient, links: &[RequestedLink]) -> (Vec<Download>, usize) {
+async fn load_downloads(
+    client: &MegaClient,
+    links: &[RequestedLink],
+    folder: &Path,
+) -> (Vec<Download>, usize) {
     let mut handles = HashSet::new();
     let mut downloads = Vec::new();
     let mut failed_links = 0;
@@ -329,7 +367,7 @@ async fn load_downloads(client: &MegaClient, links: &[RequestedLink]) -> (Vec<Do
                 .flat_map(MegaFile::iter)
                 .filter(|file| file.node.kind == NodeKind::File)
                 .filter(|file| handles.insert(file.node.handle.clone()))
-                .map(Download::new),
+                .map(|file| Download::new(file, folder)),
         );
     }
 
@@ -345,6 +383,7 @@ async fn download_files<D: DownloadDriver>(
     client: D,
     config: Config,
     downloads: Vec<Download>,
+    policy: LimitPolicy,
 ) -> Result<RunSummary> {
     let total_bytes: u64 = downloads.iter().map(|download| download.node.size).sum();
 
@@ -401,7 +440,22 @@ async fn download_files<D: DownloadDriver>(
     });
 
     let mut summary = RunSummary::default();
-    while let Some(msg) = message_receiver.recv().await {
+    let mut limit_checks = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        let msg = select! {
+            msg = message_receiver.recv() => msg,
+            _ = limit_checks.tick() => {
+                if let LimitPolicy::Wait(now) = policy
+                    && session.resume_after_quota(now())
+                {
+                    pb.suspend(|| eprintln!("Trying again after the bandwidth limit"));
+                }
+                continue;
+            }
+        };
+        let Some(msg) = msg else {
+            break;
+        };
         let events = session.handle_runner_message(msg);
         let mut drained = false;
 
@@ -420,10 +474,24 @@ async fn download_files<D: DownloadDriver>(
                 SessionEvent::Error(err) => {
                     pb.suspend(|| eprintln!("Error: {err}"));
                 }
-                SessionEvent::OutOfBandwidth(err) => {
-                    pb.suspend(|| eprintln!("Error: {err}"));
-                    drained = true;
-                }
+                SessionEvent::OutOfBandwidth(err) => match policy {
+                    LimitPolicy::Stop => {
+                        pb.suspend(|| eprintln!("Error: {err}"));
+                        drained = true;
+                    }
+                    LimitPolicy::Wait(now) => {
+                        let wait = session
+                            .quota_wait()
+                            .and_then(|(resume_at, _)| resume_at.duration_since(now()).ok())
+                            .unwrap_or_default();
+                        pb.suspend(|| {
+                            eprintln!(
+                                "MEGA's bandwidth limit was reached. Trying again in {}",
+                                format_wait(wait)
+                            );
+                        });
+                    }
+                },
                 SessionEvent::Drained => {
                     drained = true;
                 }

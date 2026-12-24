@@ -6,7 +6,8 @@ use crate::MegaFile;
 use crate::config::Config;
 use crate::mega_client::MegaClient;
 use crate::mega_client::tests::file_node_with_contents;
-use crate::worker::{Download, RunnerMessage, WorkerPool, spawn_workers};
+use crate::worker::{Download, OutOfBandwidthError, RunnerMessage, WorkerPool, spawn_workers};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -226,7 +227,9 @@ async fn spawn_local_mega_fixture(
     (base_url, state, shutdown, server)
 }
 
-async fn spawn_local_mega_bandwidth_limit_fixture() -> (
+async fn spawn_local_mega_bandwidth_limit_fixture(
+    headers: &'static str,
+) -> (
     Url,
     Arc<AtomicUsize>,
     CancellationToken,
@@ -316,7 +319,8 @@ async fn spawn_local_mega_bandwidth_limit_fixture() -> (
                 requests_for_task.fetch_add(1, Ordering::SeqCst);
                 let _ = socket
                     .write_all(
-                        b"HTTP/1.1 509 Bandwidth Limit Exceeded\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        format!("HTTP/1.1 509 Bandwidth Limit Exceeded\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n")
+                            .as_bytes(),
                     )
                     .await;
                 continue;
@@ -347,7 +351,10 @@ async fn test_real_mega_client_pause_during_send_and_stream_then_resume_and_comp
         "real-client-pause.bin",
         &expected_plain,
     );
-    let download = Download::new(&MegaFile::new(node, temp.path().to_path_buf()));
+    let download = Download::new(
+        &MegaFile::new(node, temp.path().to_path_buf()),
+        Path::new("downloads"),
+    );
     let (download_sender, download_receiver) = kanal::unbounded_async();
     let (message_sender, mut message_receiver) = channel(64);
     let cancel = CancellationToken::new();
@@ -431,7 +438,7 @@ async fn test_real_mega_client_pause_during_send_and_stream_then_resume_and_comp
 async fn test_real_mega_client_509_pauses_without_retrying() {
     let temp = TempDir::new().expect("temp dir");
     let (base_url, download_requests, fixture_shutdown, fixture_task) =
-        spawn_local_mega_bandwidth_limit_fixture().await;
+        spawn_local_mega_bandwidth_limit_fixture("").await;
 
     let download = make_download("bandwidth-limit.bin", 1024, temp.path().to_path_buf());
     let (download_sender, download_receiver) = kanal::unbounded_async();
@@ -465,8 +472,15 @@ async fn test_real_mega_client_509_pauses_without_retrying() {
     ));
 
     match next_message(&mut message_receiver).await {
-        RunnerMessage::OutOfBandwidth { error, .. } => {
+        RunnerMessage::OutOfBandwidth {
+            handle,
+            error,
+            retry_after,
+            ..
+        } => {
+            assert_eq!(handle, download.node.handle);
             assert!(error.contains("out of bandwidth"));
+            assert_eq!(retry_after, None);
         }
         message => panic!("expected out-of-bandwidth message, got {message:?}"),
     }
@@ -487,4 +501,35 @@ async fn test_real_mega_client_509_pauses_without_retrying() {
     }
     fixture_shutdown.cancel();
     fixture_task.await.expect("fixture join");
+}
+
+#[tokio::test]
+async fn the_time_left_is_read_from_megas_refusal() {
+    for (headers, expected) in [
+        ("X-MEGA-Time-Left: 5400\r\n", Some(5400)),
+        ("x-mega-time-left:  90 \r\n", Some(90)),
+        ("X-MEGA-Time-Left: 0\r\n", None),
+        ("X-MEGA-Time-Left: -20\r\n", None),
+        ("X-MEGA-Time-Left: soon\r\n", None),
+    ] {
+        let temp = TempDir::new().expect("temp dir");
+        let (origin, _, shutdown, _server) =
+            spawn_local_mega_bandwidth_limit_fixture(headers).await;
+        let client = MegaClient::new(reqwest::Client::new(), origin);
+        let download = make_download("limited.iso", 1024, temp.path().to_path_buf());
+
+        let error = client
+            .download_file(&download, &temp.path().join("limited.iso.partial"))
+            .await
+            .expect_err("the limit must be reported");
+
+        let limit = error.downcast_ref::<OutOfBandwidthError>();
+        let retry_after = limit.expect("a bandwidth error").retry_after;
+        assert_eq!(
+            retry_after,
+            expected.map(Duration::from_secs),
+            "{headers:?}"
+        );
+        shutdown.cancel();
+    }
 }

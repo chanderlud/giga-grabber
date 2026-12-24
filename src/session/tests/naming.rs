@@ -34,17 +34,13 @@ fn share(root_name: &str, files: &[(&str, &str)]) -> Vec<MegaFile> {
     build_file_tree(&nodes)
 }
 
-/// Creates downloads for every file, saved under `root` instead of ./downloads.
+/// Creates downloads for every file, saved under `root`.
 fn downloads_in(root: &Path, files: &[MegaFile]) -> Vec<Download> {
     files
         .iter()
         .flat_map(MegaFile::iter)
         .filter(|file| file.node.kind == NodeKind::File)
-        .map(|file| {
-            let mut download = Download::new(file);
-            download.file_path = root.join(&download.file_path);
-            download
-        })
+        .map(|file| Download::new(file, root))
         .collect()
 }
 
@@ -214,7 +210,10 @@ async fn the_same_file_name_from_two_links_is_saved_twice() {
     let temp = TempDir::new().expect("temp dir");
     let downloads = ["first-link", "second-link"].map(|handle| {
         let node = file_node(handle, "movie.mkv", 8);
-        Download::new(&MegaFile::new(node, temp.path().to_path_buf()))
+        Download::new(
+            &MegaFile::new(node, temp.path().to_path_buf()),
+            Path::new("downloads"),
+        )
     });
 
     run_to_completion(downloads.to_vec()).await;
@@ -254,5 +253,39 @@ async fn a_file_named_like_a_folder_of_the_batch_is_numbered() {
                 (PathBuf::from("Course (1)"), "file".to_string()),
             ]
         );
+    }
+}
+
+#[tokio::test]
+async fn one_folder_written_in_two_ways_still_gives_two_names() {
+    let temp = TempDir::new().expect("temp dir");
+    let music = temp.path().join("music");
+    std::fs::create_dir_all(temp.path().join("other")).expect("create folders");
+    std::fs::create_dir(&music).expect("create folder");
+    // This one does not exist yet, like the default folder on a first start.
+    let missing = PathBuf::from("not-created-by-this-test");
+    let pairs = [
+        (music, temp.path().join("other/../music")),
+        (
+            missing.clone(),
+            std::env::current_dir().unwrap().join(missing),
+        ),
+    ];
+
+    for (first_root, second_root) in pairs {
+        let (sender, _receiver) = channel(64);
+        let mut session = TransferSession::new(HandleWriter, Config::default());
+        session.set_runner_sender(sender);
+        for (handle, root) in [("first", &first_root), ("second", &second_root)] {
+            let file = MegaFile::new(file_node(handle, "movie.mkv", 8), PathBuf::new());
+            let download = Download::new(&file, root);
+            // Paused downloads keep their name without touching the disk.
+            download.pause();
+            session.add_downloads([download]).expect("queue");
+        }
+
+        assert_eq!(session.transfers["first"].file_name, "movie.mkv");
+        assert_eq!(session.transfers["second"].file_name, "movie (1).mkv");
+        session.abort_background();
     }
 }

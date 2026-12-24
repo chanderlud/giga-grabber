@@ -8,7 +8,7 @@ Shared domain vocabulary for this project — entities, named processes, and sta
 A durable snapshot of unfinished GUI transfers containing the source identity and destination needed to reconstruct them after a graceful application close.
 
 ### Download Session Record
-One persisted transfer identity within a Download Session; newly created records require queue acceptance and terminal transfers remove their records, while a failed source refetch initially retains a record unless bulk cancellation or a later session drain clears it.
+One persisted transfer identity within a Download Session; newly created records require queue acceptance, completed and cancelled transfers remove their records, and stopped downloads keep theirs with the reason, while a failed source refetch initially retains a record unless bulk cancellation or a later session drain clears it.
 
 ### Restored Download
 A reconstructed unfinished transfer that begins paused and obtains resumable progress from its partial output, requiring an explicit resume before transfer work continues.
@@ -25,7 +25,10 @@ The single result every accepted transfer ends with: completed, cancelled, faile
 A fully transferred file that does not match the checksum in its MEGA key. It is kept as `<name>.unverified` until a retry produces a copy that matches.
 
 ### Stopped Download
-A failed or unverified transfer that stays on the Home screen, outside the active session, until the user retries or dismisses it.
+A failed or unverified transfer that stays on the Home screen, outside the active session, until the user retries or dismisses it. With saved sessions it also returns after a restart.
+
+### Quota Wait
+The time between reaching MEGA's bandwidth limit and trying again. It covers the transfers the limit paused, and transfers the user paused or controls by hand are left out.
 
 ## Downloads Page Customization
 
