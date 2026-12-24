@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::Duration;
-use tokio::fs::{create_dir_all, metadata, remove_file, rename, try_exists};
+use tokio::fs::{create_dir_all, metadata, remove_file, rename};
 use tokio::sync::mpsc::Sender;
 use tokio::sync::{Mutex, RwLock, watch};
 use tokio::time::{Instant, sleep};
@@ -38,7 +38,8 @@ pub(crate) struct Download {
     pub(crate) file_path: PathBuf,
     pub(crate) file_name: String,
     pub(crate) downloaded: Arc<AtomicUsize>,
-    start: Arc<RwLock<Option<Instant>>>,
+    /// When the current transfer began and how much of the file was there already.
+    start: Arc<RwLock<Option<(Instant, usize)>>>,
     pub(crate) stop: CancellationToken,
     pause_state: Arc<watch::Sender<PauseState>>,
     retries: Arc<AtomicU32>,
@@ -109,7 +110,7 @@ impl Download {
         let download = Self::new(file, output_root);
         download.pause();
 
-        if try_exists(download.final_path()).await? {
+        if download.is_complete().await? {
             return Ok(None);
         }
 
@@ -137,6 +138,15 @@ impl Download {
         self.destination_path().join(&self.file_name)
     }
 
+    /// Whether the final file exists. A folder in its place does not count.
+    pub(crate) async fn is_complete(&self) -> io::Result<bool> {
+        match metadata(self.final_path()).await {
+            Ok(existing) => Ok(existing.is_file()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     fn unverified_path(&self) -> PathBuf {
         self.destination_path()
             .join(format!("{}.unverified", self.file_name))
@@ -149,8 +159,14 @@ impl Download {
 }
 
 impl Download {
-    pub(crate) async fn start(&self) {
-        self.start.write().await.replace(Instant::now());
+    /// Marks the beginning of a transfer that continues after `completed` bytes.
+    pub(crate) async fn start(&self, completed: u64) {
+        self.set_downloaded(completed);
+        let completed = self.downloaded.load(Ordering::Relaxed);
+        self.start
+            .write()
+            .await
+            .replace((Instant::now(), completed));
     }
 
     pub(crate) async fn record_failure(&self, reason: String) {
@@ -175,12 +191,17 @@ impl Download {
             return 0_f32;
         }
 
-        if let Some(start) = self.start.blocking_read().as_ref() {
+        if let Some((start, completed)) = *self.start.blocking_read() {
             let elapsed = start.elapsed().as_secs_f32();
             if elapsed <= 0.0 {
                 return 0_f32;
             }
-            (self.downloaded.load(Ordering::Relaxed) as f32 / elapsed) / 1_048_576.0
+            // Bytes from earlier transfers say nothing about the current speed.
+            let transferred = self
+                .downloaded
+                .load(Ordering::Relaxed)
+                .saturating_sub(completed);
+            (transferred as f32 / elapsed) / 1_048_576.0
         } else {
             0_f32
         }
@@ -265,13 +286,12 @@ pub(crate) enum RunnerMessage {
         outcome: TransferOutcome,
     },
     /// notifies the UI when non-critical errors bubble up
-    Error {
-        session_id: u64,
-        error: String,
-    },
+    Error { session_id: u64, error: String },
     OutOfBandwidth {
         session_id: u64,
+        handle: String,
         error: String,
+        retry_after: Option<Duration>,
     },
     /// may be emitted during shutdown
     Finished,
@@ -286,7 +306,10 @@ pub(crate) enum RetryDecision {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct OutOfBandwidthError;
+pub(crate) struct OutOfBandwidthError {
+    /// How long MEGA says the limit lasts, when it says so.
+    pub(crate) retry_after: Option<Duration>,
+}
 
 impl fmt::Display for OutOfBandwidthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -525,8 +548,6 @@ async fn worker<D: DownloadDriver>(
                     continue;
                 }
 
-                // mark the download as started
-                download.start().await;
                 // alert the UI of the change
                 let (message_sender, session_id) = &runner;
                 message_sender
@@ -576,13 +597,18 @@ async fn worker<D: DownloadDriver>(
                         download_sender.send(download).await?;
                     }
                     Err(error) if error.downcast_ref::<OutOfBandwidthError>().is_some() => {
+                        let retry_after = error
+                            .downcast_ref::<OutOfBandwidthError>()
+                            .and_then(|limit| limit.retry_after);
                         error!("Error downloading file: {error:?}");
                         download.pause();
                         download.mark_paused_if_requested();
                         message_sender
                             .send(RunnerMessage::OutOfBandwidth {
                                 session_id: *session_id,
+                                handle: download.node.handle.clone(),
                                 error: error.to_string(),
+                                retry_after,
                             })
                             .await?;
 

@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tokio::task::JoinHandle;
 
 #[cfg(feature = "gui")]
@@ -238,6 +239,16 @@ fn parse_folder<'a>(
         .collect()
 }
 
+/// Formats a wait in whole minutes, rounded up, such as "1 h 5 min"
+fn format_wait(wait: Duration) -> String {
+    let minutes = wait.as_secs().div_ceil(60).max(1);
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
+}
+
 /// Format a byte count into a human-readable string
 fn format_size(bytes: u64) -> String {
     const KB: f64 = 1024.0;
@@ -258,10 +269,24 @@ fn format_size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::MegaFile;
+    use super::{MegaFile, format_wait};
     use crate::mega_client::tests::{file_node, folder_node};
     use std::collections::HashSet;
     use std::path::PathBuf;
+    use std::time::Duration;
+
+    #[test]
+    fn waits_are_shown_in_whole_minutes() {
+        for (seconds, expected) in [
+            (0, "1 min"),
+            (60, "1 min"),
+            (61, "2 min"),
+            (3_600, "1 h"),
+            (3_841, "1 h 5 min"),
+        ] {
+            assert_eq!(format_wait(Duration::from_secs(seconds)), expected);
+        }
+    }
 
     #[test]
     fn test_without_handles_keeps_non_duplicate_descendants() {

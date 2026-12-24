@@ -89,6 +89,7 @@ pub(crate) enum Message {
     SectionSelected(Section),
     CheckForUpdatesChanged(bool),
     PersistDownloadSessionsChanged(bool),
+    ResumeAfterLimitChanged(bool),
     LayoutToggled(LayoutToggle, bool),
     LayoutPresetSelected(LayoutPreset),
     GraphStyleChanged(GraphStyle),
@@ -294,6 +295,10 @@ impl Settings {
                         Action::ShowError(format!("Failed to open the folder picker: {error}"))
                     }
                 }
+            }
+            Message::ResumeAfterLimitChanged(enabled) => {
+                self.config.resume_after_limit = enabled;
+                Action::None
             }
             Message::ResetDownloadDir => {
                 self.config.download_dir = None;
@@ -586,6 +591,14 @@ impl Settings {
                     .push(card("On startup", startup)),
             )
             .push(card("Download folder for new downloads", downloads))
+            .push(card(
+                "Bandwidth limit",
+                self.settings_checkbox(
+                    "Resume automatically when MEGA's limit ends",
+                    self.config.resume_after_limit,
+                    Message::ResumeAfterLimitChanged,
+                ),
+            ))
             .into()
     }
 

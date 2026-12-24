@@ -2,7 +2,7 @@
 
 use super::{URL, sequential};
 use crate::Download;
-use crate::cli::{CliArgs, RequestedLink, download_files, load_downloads};
+use crate::cli::{CliArgs, LimitPolicy, RequestedLink, download_files, load_downloads};
 use crate::worker::tests::share_server::{ShareServer, link};
 use clap::Parser;
 use std::path::{Path, PathBuf};
@@ -141,7 +141,7 @@ async fn an_item_inside_a_share_downloads_and_verifies() {
     let links = requested(&[link("/file/slides2"), link("/file/notes")]);
     let (downloads, _) = load_downloads(&client, &links, temp.path()).await;
 
-    let summary = download_files(client, sequential(), downloads)
+    let summary = download_files(client, sequential(), downloads, LimitPolicy::Stop)
         .await
         .expect("run downloads");
 

@@ -58,6 +58,8 @@ fn v1_3_config_with_hidden_sizes_keeps_its_choice_and_gains_new_defaults() {
 
     assert_eq!(config.theme, "Dracula");
     assert_eq!(config.max_workers, 4);
+    assert_eq!(config.download_dir, None);
+    assert!(config.resume_after_limit);
     assert!(config.layout.show_progress_bars);
     assert!(!config.layout.show_download_sizes);
     assert!(config.layout.show_download_speeds);

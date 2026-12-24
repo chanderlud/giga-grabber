@@ -16,7 +16,7 @@ pub(crate) enum DriverAction {
     Pause,
     PauseThenQuickResume,
     Fail(String),
-    OutOfBandwidth,
+    OutOfBandwidth(Option<Duration>),
     Hang,
 }
 
@@ -67,7 +67,9 @@ impl FakeDriver {
                 Ok(false)
             }
             DriverAction::Fail(message) => Err(anyhow!(message)),
-            DriverAction::OutOfBandwidth => Err(OutOfBandwidthError.into()),
+            DriverAction::OutOfBandwidth(retry_after) => {
+                Err(OutOfBandwidthError { retry_after }.into())
+            }
             DriverAction::Hang => loop {
                 if download.stop.is_cancelled() {
                     return Ok(true);

@@ -19,6 +19,8 @@ mod pausing;
 mod queue;
 mod retries;
 pub(crate) mod share_server;
+#[cfg(feature = "gui")]
+mod speed;
 
 pub(crate) fn make_download(name: &str, size: u64, dir: PathBuf) -> Download {
     let node = file_node(format!("handle-{name}"), name.to_string(), size);
