@@ -165,6 +165,8 @@ pub(crate) fn save_to(path: &Path, records: &[DownloadSessionRecord]) -> Result<
             file.set_permissions(metadata.permissions())?;
         }
         file.sync_all()?;
+        // Windows cannot replace a file with one that is still open.
+        drop(file);
         replace_file(&temporary_path, path)?;
         Ok(())
     })();
