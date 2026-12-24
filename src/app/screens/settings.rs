@@ -1019,15 +1019,15 @@ mod tests {
     }
 
     #[test]
-    fn download_session_restore_is_disabled_by_default_and_toggleable() {
+    fn download_session_restore_is_on_by_default_and_toggleable() {
         let mut settings = Settings::new(Config::default());
 
-        assert!(!settings.config.persist_download_sessions);
+        assert!(settings.config.persist_download_sessions);
         assert!(matches!(
-            settings.update(Message::PersistDownloadSessionsChanged(true)),
+            settings.update(Message::PersistDownloadSessionsChanged(false)),
             Action::None
         ));
-        assert!(settings.config.persist_download_sessions);
+        assert!(!settings.config.persist_download_sessions);
     }
 
     #[test]

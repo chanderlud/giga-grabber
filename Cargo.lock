@@ -1412,7 +1412,7 @@ dependencies = [
 
 [[package]]
 name = "giga_grabber"
-version = "1.5.1"
+version = "1.5.2"
 dependencies = [
  "aes",
  "anyhow",
@@ -1425,6 +1425,7 @@ dependencies = [
  "fastrand",
  "futures",
  "iced",
+ "iced_runtime",
  "indicatif",
  "kanal",
  "log",

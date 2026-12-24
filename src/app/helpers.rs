@@ -27,8 +27,9 @@ pub(crate) enum Message {
     /// runner subscription is ready, provides sender for workers
     RunnerReady(Sender<RunnerMessage>),
     CloseRequested,
-    CloseSnapshotFinished(Result<(), String>),
-    RestoreFinished(Result<crate::app::RestoredDownloads, String>),
+    /// the download list was written to the session file, or could not be
+    SessionSaved(Result<(), String>),
+    RestoreFinished(crate::app::RestoredDownloads),
     /// navigate to a different route
     Navigate(Route),
     /// close the error modal

@@ -48,9 +48,9 @@ async fn settings_apply_routes_an_active_download_retry_through_the_new_proxy() 
         check_for_updates: false,
         ..Config::default()
     };
-    let (mut app, _receiver) = test_app(config);
-    app.route = Route::Settings;
     let temp = tempfile::tempdir()?;
+    let (mut app, _receiver) = test_app(config, temp.path());
+    app.route = Route::Settings;
     let download = Download::new(
         &MegaFile::new(
             file_node("A1b2C3", "concert.flac", 2_097_152),
@@ -115,10 +115,11 @@ async fn changing_the_download_folder_only_affects_new_downloads() {
     let new_folder = temp.path().join("new");
     let contents = recording();
     let server = MegaServer::start(vec![contents.clone()], true).await;
-    let (mut app, mut receiver) = test_app(Config {
+    let config = Config {
         download_dir: Some(old_folder.clone()),
         ..Config::default()
-    });
+    };
+    let (mut app, mut receiver) = test_app(config, temp.path());
     app.mega = server.client();
     let queue_from_import = |app: &mut App, handle: &str, name: &str| {
         let node = file_node_with_contents(handle, name, &contents);

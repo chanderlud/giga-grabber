@@ -76,6 +76,7 @@ pub(crate) struct Config {
     #[cfg(feature = "gui")]
     #[serde(default = "default_check_for_updates")]
     pub(crate) check_for_updates: bool,
+    /// On for new users. A config written without it keeps it off.
     #[cfg(feature = "gui")]
     #[serde(default)]
     pub(crate) persist_download_sessions: bool,
@@ -108,7 +109,7 @@ impl Default for Config {
             #[cfg(feature = "gui")]
             check_for_updates: default_check_for_updates(),
             #[cfg(feature = "gui")]
-            persist_download_sessions: false,
+            persist_download_sessions: true,
             #[cfg(feature = "gui")]
             resume_after_limit: default_resume_after_limit(),
             #[cfg(feature = "gui")]

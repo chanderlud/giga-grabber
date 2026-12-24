@@ -105,3 +105,24 @@ fn unknown_graph_style_is_rejected() {
 
     assert!(serde_json::from_value::<Config>(value).is_err());
 }
+
+#[test]
+fn restoring_downloads_is_on_for_new_users_and_unchanged_for_others() {
+    let data = tempfile::tempdir().unwrap();
+    let launch = tempfile::tempdir().unwrap();
+
+    let (config, _) = Config::new(data.path(), launch.path());
+    assert!(config.persist_download_sessions);
+
+    let mut existing = serde_json::to_value(config).unwrap();
+    for saved in [Some(false), None] {
+        let fields = existing.as_object_mut().unwrap();
+        fields.remove("persist_download_sessions");
+        if let Some(saved) = saved {
+            fields.insert("persist_download_sessions".to_string(), saved.into());
+        }
+        std::fs::write(data.path().join("config.json"), existing.to_string()).unwrap();
+        let (config, _) = Config::new(data.path(), launch.path());
+        assert!(!config.persist_download_sessions);
+    }
+}

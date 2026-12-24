@@ -1,7 +1,7 @@
 use crate::worker::naming::is_contained;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -95,6 +95,14 @@ struct SessionFileRef<'a> {
     records: &'a [DownloadSessionRecord],
 }
 
+/// Claims the session file for this copy of the app until the returned file is
+/// closed. Saving replaces the session file, so the lock is on a file beside it.
+pub(crate) fn lock(path: &Path) -> std::result::Result<File, TryLockError> {
+    let lock = File::create(path.with_extension("lock")).map_err(TryLockError::Error)?;
+    lock.try_lock()?;
+    Ok(lock)
+}
+
 /// Replaces the saved session, or removes the file when nothing is left to save.
 pub(crate) fn store(path: &Path, records: &[DownloadSessionRecord]) -> Result<()> {
     if records.is_empty() {
@@ -108,7 +116,11 @@ pub(crate) fn load_from(path: &Path) -> Result<Vec<DownloadSessionRecord>> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
+        Err(error) => {
+            // The next save would replace it, and it may still hold downloads.
+            fs::rename(path, backup_path(path))?;
+            return Err(error.into());
+        }
     };
 
     let parsed = serde_json::from_reader::<_, SessionFile>(file).and_then(|file| {
@@ -151,7 +163,8 @@ pub(crate) fn save_to(path: &Path, records: &[DownloadSessionRecord]) -> Result<
     let temporary_path = temporary_path(path);
     let result = (|| {
         let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
+        // A crash can leave this file behind. The next save writes over it.
+        options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -253,12 +266,10 @@ pub(crate) fn remove_from(path: &Path) -> Result<()> {
 
 fn temporary_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(
-        ".{}.tmp.{}.{}",
+        ".{}.tmp",
         path.file_name()
             .and_then(|name| name.to_str())
-            .unwrap_or("session"),
-        std::process::id(),
-        timestamp_nanos()
+            .unwrap_or("session")
     ))
 }
 
