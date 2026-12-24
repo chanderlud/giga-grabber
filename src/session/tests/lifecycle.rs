@@ -1,5 +1,5 @@
+use crate::client::tests::file_node;
 use crate::config::Config;
-use crate::mega_client::tests::file_node;
 use crate::session::{SessionEvent, TransferSession};
 use crate::worker::tests::fake_driver::DriverAction;
 use crate::worker::tests::{

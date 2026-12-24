@@ -1,8 +1,6 @@
 use crate::ProxyMode;
 use crate::config::Config;
-use crate::worker::{
-    ChecksumMismatchError, Download, OutOfBandwidthError, PauseState, file_mac::FileMac,
-};
+use crate::worker::{ChecksumMismatchError, Download, OutOfBandwidthError, PauseState};
 use aes::Aes128;
 use anyhow::{Context, Result, bail};
 use base64::Engine;
@@ -31,7 +29,9 @@ use tokio::{fs, select};
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
+mod checksum;
 mod public_link;
+use checksum::FileMac;
 pub(crate) use public_link::{LinkTarget, PublicLink};
 
 /// MEGA API origin

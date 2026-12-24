@@ -2,7 +2,7 @@ use crate::app::components::loading_wheel::LoadingWheelWidget;
 use crate::app::helpers::{IndexMap, UrlInput, UrlStatus};
 use crate::app::screens::{CHECK_ICON, TRASH_ICON};
 use crate::app::styles;
-use crate::mega_client::{MegaClient, PublicLink};
+use crate::client::{MegaClient, PublicLink};
 use crate::{MegaFile, fetch_files};
 use iced::widget::*;
 use iced::{Alignment, Element, Length, Task, clipboard};
@@ -260,8 +260,8 @@ impl Import {
 mod tests {
     use super::{Action, Import, Message};
     use crate::app::helpers::UrlStatus;
+    use crate::client::mega_builder;
     use crate::config::Config;
-    use crate::mega_client::mega_builder;
 
     #[test]
     fn links_are_checked_the_same_way_the_client_reads_them() {

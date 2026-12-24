@@ -1,6 +1,6 @@
 use crate::WorkerHandle;
 use crate::config::Config;
-use crate::worker::file_name::{comparison_key, numbered};
+use crate::worker::naming::{comparison_key, numbered};
 use crate::worker::{
     Download, DownloadDriver, RunnerMessage, TransferOutcome, WorkerPool, spawn_workers,
 };

@@ -1,8 +1,8 @@
 use super::fake_driver::DriverAction;
 use super::{make_download, make_driver, next_message, wait_for_inactive};
 use crate::MegaFile;
+use crate::client::tests::file_node;
 use crate::config::Config;
-use crate::mega_client::tests::file_node;
 use crate::worker::{Download, RunnerMessage, WorkerPool, spawn_workers};
 use std::path::Path;
 use std::sync::Arc;

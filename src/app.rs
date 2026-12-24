@@ -4,10 +4,10 @@ use crate::app::screens::choose_files::QueuedDownload;
 use crate::app::screens::import::ImportedFiles;
 use crate::app::screens::*;
 use crate::app::update_check::{ReleaseInfo, UpdateCheckError, UpdateStatus};
+use crate::client::{MegaClient, Node, PublicLink};
 use crate::config::{CONFIG_FILE, Config, DEFAULT_DOWNLOAD_DIR, data_dir};
-use crate::mega_client::{MegaClient, Node, PublicLink};
 use crate::session::persistence::{self, DownloadSessionRecord, SESSION_FILE, StopReason};
-use crate::worker::mega_client::mega_builder;
+use crate::worker::client::mega_builder;
 use crate::{
     Download, MegaFile, NodeKind, RunnerMessage, SessionEvent, TransferOutcome, TransferSession,
     format_wait,

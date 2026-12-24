@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::worker::mega_client::{MegaClient, Node};
+use crate::worker::client::{MegaClient, Node};
 use crate::{MegaFile, WorkerHandle};
 use log::error;
 use std::error::Error;
@@ -17,9 +17,8 @@ use tokio::time::{Instant, sleep};
 use tokio::{select, spawn};
 use tokio_util::sync::CancellationToken;
 
-mod file_mac;
-pub(crate) mod file_name;
-pub(crate) mod mega_client;
+pub(crate) mod client;
+pub(crate) mod naming;
 mod pool;
 pub(crate) use pool::WorkerPool;
 

@@ -1,8 +1,8 @@
 //! Follows names chosen by a share's owner through a session and onto disk.
 
+use crate::client::tests::{file_node, folder_node};
+use crate::client::{Node, NodeKind};
 use crate::config::Config;
-use crate::mega_client::tests::{file_node, folder_node};
-use crate::mega_client::{Node, NodeKind};
 use crate::session::{SessionEvent, TransferSession};
 use crate::worker::tests::next_message;
 use crate::worker::{Download, DownloadDriver};

@@ -1,9 +1,9 @@
 #[cfg(feature = "gui")]
 use crate::app::build_app;
 use crate::cli::CliArgs;
+use crate::client::{MegaClient, Node, NodeKind, PublicLink};
 use crate::config::data_dir;
-use crate::mega_client::{MegaClient, Node, NodeKind, PublicLink};
-use crate::worker::file_name::{local_name, unique_local_names};
+use crate::worker::naming::{local_name, unique_local_names};
 use anyhow::Context;
 use clap::Parser;
 use log::LevelFilter;
@@ -293,7 +293,7 @@ fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{MegaFile, format_wait};
-    use crate::mega_client::tests::{file_node, folder_node};
+    use crate::client::tests::{file_node, folder_node};
     use std::collections::HashSet;
     use std::path::PathBuf;
     use std::time::Duration;

@@ -1,8 +1,8 @@
 //! A local stand-in for MEGA's servers and a realistic file to download from it.
 
 use crate::MegaFile;
-use crate::mega_client::MegaClient;
-use crate::mega_client::tests::file_node_with_contents;
+use crate::client::MegaClient;
+use crate::client::tests::file_node_with_contents;
 use crate::worker::Download;
 use aes::Aes128;
 use cipher::{KeyIvInit, StreamCipher};

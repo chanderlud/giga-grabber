@@ -3,9 +3,9 @@
 use super::mega_server::encrypt_ctr_zero_key;
 use super::{make_download, next_message, wait_for_paused};
 use crate::MegaFile;
+use crate::client::MegaClient;
+use crate::client::tests::file_node_with_contents;
 use crate::config::Config;
-use crate::mega_client::MegaClient;
-use crate::mega_client::tests::file_node_with_contents;
 use crate::worker::{Download, OutOfBandwidthError, RunnerMessage, WorkerPool, spawn_workers};
 use std::path::Path;
 use std::sync::Arc;

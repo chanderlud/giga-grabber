@@ -1,8 +1,8 @@
 //! Checks that every accepted download ends with exactly one outcome.
 
 use crate::MegaFile;
+use crate::client::tests::file_node;
 use crate::config::Config;
-use crate::mega_client::tests::file_node;
 use crate::session::{SessionEvent, TransferSession};
 use crate::worker::tests::fake_driver::{DriverAction, FakeDriver};
 use crate::worker::tests::{make_download, next_message, wait_for_driver_calls};
