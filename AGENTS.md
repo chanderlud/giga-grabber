@@ -2,7 +2,7 @@
 
 - `src/worker/` contains the Mega downloader worker code.
 - `src/app/` contains the Iced GUI code.
-- `src/cli.rs` contains the CLI code.
+- `src/cli/` contains the CLI code.
 - `src/config/` contains the settings, app folders and proxy parsing.
 - `src/session/` contains the transfer session shared by the GUI and CLI, and saved downloads.
 - `docs/solutions/` stores documented solutions to past problems and practices, organized by category with YAML frontmatter (`module`, `tags`, `problem_type`); relevant when implementing or debugging in documented areas.
