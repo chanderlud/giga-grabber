@@ -48,7 +48,7 @@ iced::application(App::new, App::update, App::view)
     .exit_on_close_request(false)
 ```
 
-`App::update` receives `CloseRequested`, starts the session save task, and calls `close_window()` only after `CloseSnapshotFinished(Ok(()))`. `close_window()` then requests the final Iced window close.
+`App::update` receives `CloseRequested`, saves the list if it has unsaved changes, and calls `close_window()` only after `SessionSaved(Ok(()))`. `close_window()` then requests the final Iced window close.
 
 ## Why This Works
 

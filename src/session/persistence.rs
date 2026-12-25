@@ -1,7 +1,7 @@
 use crate::worker::naming::is_contained;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -95,6 +95,19 @@ struct SessionFileRef<'a> {
     records: &'a [DownloadSessionRecord],
 }
 
+/// Claims the session file for this copy of the app until the returned file is
+/// closed. Saving replaces the session file, so the lock is on a file beside it.
+pub(crate) fn lock(path: &Path) -> std::result::Result<File, TryLockError> {
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))
+        .map_err(TryLockError::Error)?;
+    lock.try_lock()?;
+    Ok(lock)
+}
+
 /// Replaces the saved session, or removes the file when nothing is left to save.
 pub(crate) fn store(path: &Path, records: &[DownloadSessionRecord]) -> Result<()> {
     if records.is_empty() {
@@ -124,14 +137,20 @@ pub(crate) fn load_from(path: &Path) -> Result<Vec<DownloadSessionRecord>> {
     match parsed {
         Ok(records) => Ok(records),
         Err(error) => {
-            let backup = backup_path(path);
-            fs::copy(path, &backup)?;
             if let Some(version) = extract_version(path) {
                 return Err(Error::UnsupportedVersion(version));
             }
             Err(error.into())
         }
     }
+}
+
+/// Moves a session file that cannot be loaded out of the way, so that saving
+/// does not replace it. Returns its new path.
+pub(crate) fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    let backup = backup_path(path);
+    fs::rename(path, &backup)?;
+    Ok(backup)
 }
 
 fn extract_version(path: &Path) -> Option<u32> {
@@ -149,6 +168,8 @@ pub(crate) fn save_to(path: &Path, records: &[DownloadSessionRecord]) -> Result<
         records,
     })?;
     let temporary_path = temporary_path(path);
+    // A crash can leave this file behind.
+    remove_from(&temporary_path)?;
     let result = (|| {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
@@ -253,12 +274,10 @@ pub(crate) fn remove_from(path: &Path) -> Result<()> {
 
 fn temporary_path(path: &Path) -> PathBuf {
     path.with_file_name(format!(
-        ".{}.tmp.{}.{}",
+        ".{}.tmp",
         path.file_name()
             .and_then(|name| name.to_str())
-            .unwrap_or("session"),
-        std::process::id(),
-        timestamp_nanos()
+            .unwrap_or("session")
     ))
 }
 
@@ -373,6 +392,8 @@ mod tests {
     fn saving_replaces_an_existing_session_file() {
         let temp = TempDir::new().expect("temp dir");
         let path = temp.path().join(SESSION_FILE);
+        let leftover = temporary_path(&path);
+        std::fs::write(&leftover, "{ \"version\": 1, \"rec").expect("write leftover of a crash");
         let mut replacement = record();
         replacement.node_handle = "replacement-node-handle".to_string();
         replacement.destination_dir = PathBuf::from("downloads/restored");
@@ -393,6 +414,24 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn saving_and_locking_never_write_through_a_symlink() {
+        let temp = TempDir::new().expect("temp dir");
+        let path = temp.path().join(SESSION_FILE);
+        let target = temp.path().join("notes.txt");
+        std::fs::write(&target, "shopping list").expect("write target");
+        for link in [temporary_path(&path), path.with_extension("lock")] {
+            std::os::unix::fs::symlink(&target, link).expect("create symlink");
+        }
+
+        let _lock = lock(&path).expect("lock session");
+        save_to(&path, &[record()]).expect("save session");
+
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "shopping list");
+        assert_eq!(load_from(&path).expect("load session"), [record()]);
+    }
+
     #[test]
     fn missing_session_loads_empty_and_remove_is_idempotent() {
         let temp = TempDir::new().expect("temp dir");
@@ -403,39 +442,29 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_session_is_backed_up_before_error() {
+    fn a_damaged_session_is_reported_and_can_be_set_aside() {
         let temp = TempDir::new().expect("temp dir");
         let path = temp.path().join(SESSION_FILE);
         std::fs::write(&path, b"not json").expect("write corrupt session");
 
         assert!(matches!(load_from(&path), Err(Error::Json(_))));
-        let backups: Vec<_> = std::fs::read_dir(temp.path())
-            .expect("read temp dir")
-            .filter_map(|entry| entry.ok())
-            .filter(|entry| entry.file_name().to_string_lossy().contains(".backup."))
-            .collect();
-        assert_eq!(backups.len(), 1);
-        assert_eq!(
-            std::fs::read(backups[0].path()).expect("read backup"),
-            b"not json"
-        );
+        let backup = set_aside(&path).expect("set aside");
+
+        assert_eq!(std::fs::read(backup).expect("read backup"), b"not json");
+        assert!(load_from(&path).expect("load missing session").is_empty());
     }
 
     #[test]
-    fn unknown_version_is_backed_up_before_error() {
+    fn an_unknown_version_is_reported_and_left_in_place() {
         let temp = TempDir::new().expect("temp dir");
         let path = temp.path().join(SESSION_FILE);
-        std::fs::write(&path, br#"{"version":99,"records":[]}"#).expect("write unknown version");
+        let contents = r#"{"version":99,"records":[]}"#;
+        std::fs::write(&path, contents).expect("write unknown version");
 
         assert!(matches!(
             load_from(&path),
             Err(Error::UnsupportedVersion(99))
         ));
-        assert!(
-            std::fs::read_dir(temp.path())
-                .expect("read temp dir")
-                .filter_map(|entry| entry.ok())
-                .any(|entry| entry.file_name().to_string_lossy().contains(".backup."))
-        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
     }
 }

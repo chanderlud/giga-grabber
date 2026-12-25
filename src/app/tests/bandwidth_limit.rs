@@ -16,7 +16,7 @@ use tokio::sync::mpsc::Receiver;
 async fn limited_app(folder: &Path, config: Config) -> (App, Receiver<RunnerMessage>) {
     let blocker = folder.join("blocker");
     std::fs::write(&blocker, b"").expect("write blocker");
-    let (mut app, receiver) = test_app(config);
+    let (mut app, receiver) = test_app(config, folder);
     for handle in ["first", "second"] {
         let node = file_node(handle, format!("{handle}.iso"), 1_024);
         let file = MegaFile::new(node, PathBuf::from("Live"));

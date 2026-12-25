@@ -13,7 +13,7 @@ async fn an_unverified_download_can_be_retried_until_it_matches() {
     let contents = recording();
     let bad = damaged(&contents);
     let server = MegaServer::start(vec![bad.clone(), bad, contents.clone()], true).await;
-    let (mut app, mut receiver) = test_app(immediate_failure());
+    let (mut app, mut receiver) = test_app(immediate_failure(), temp.path());
     app.mega = server.client();
     let unverified = temp.path().join("concert.wav.unverified");
     let status = format!(
@@ -60,7 +60,7 @@ async fn a_failed_download_can_be_retried_or_dismissed() {
     std::fs::write(&folder, b"a file where the folder should go").expect("write blocker");
     let contents = recording();
     let server = MegaServer::start(vec![contents.clone()], true).await;
-    let (mut app, mut receiver) = test_app(immediate_failure());
+    let (mut app, mut receiver) = test_app(immediate_failure(), temp.path());
     app.mega = server.client();
     let queued = QueuedDownload {
         download: recording_download(&folder, &contents),

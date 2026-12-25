@@ -1,19 +1,324 @@
 //! What is saved about downloads and how they are restored.
 
-use super::{immediate_failure, run_until_drained, test_app};
-use crate::app::screens::HomeMessage;
+use super::{immediate_failure, run_task, run_until_drained, send, test_app};
 use crate::app::screens::choose_files::QueuedDownload;
 use crate::app::screens::home::tests::stopped_statuses;
-use crate::app::{App, Message, restore_downloads, restore_records, retain_download_records};
+use crate::app::screens::{HomeMessage, SettingsMessage};
+use crate::app::{App, Message, restore_records};
 use crate::client::tests::file_node;
 use crate::config::Config;
-use crate::session::persistence::{self, DownloadSessionRecord, StopReason};
+use crate::session::persistence::{self, DownloadSessionRecord, SESSION_FILE, StopReason};
 use crate::worker::tests::mega_server::{MegaServer, damaged, recording, recording_download};
 use crate::worker::tests::share_server::{ShareServer, link};
 use crate::{Download, MegaFile};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+
+/// Handles in the session file, sorted.
+fn saved_handles(app: &App) -> Vec<String> {
+    let records = persistence::load_from(&app.session_file).expect("load session");
+    let mut handles: Vec<_> = records.into_iter().map(|r| r.node_handle).collect();
+    handles.sort();
+    handles
+}
+
+/// A download that stays in the queue because the user paused it.
+fn paused(handle: &str, folder: &Path) -> QueuedDownload {
+    let file = MegaFile::new(
+        file_node(handle, format!("{handle}.txt"), 13),
+        PathBuf::from("Live"),
+    );
+    let download = Download::new(&file, folder);
+    download.pause();
+    QueuedDownload {
+        download,
+        source_url: link(""),
+    }
+}
+
+fn unfinished_record(handle: &str, folder: &Path) -> DownloadSessionRecord {
+    DownloadSessionRecord {
+        source_url: link(""),
+        node_handle: handle.to_string(),
+        output_root: Some(folder.to_path_buf()),
+        destination_dir: PathBuf::from("Live"),
+        file_name: Some(format!("{handle}.txt")),
+        expected_size: 13,
+        stopped: None,
+    }
+}
+
+#[tokio::test]
+async fn unfinished_downloads_return_after_a_crash() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let server = ShareServer::start(&[
+        ("root", "outside", "Live", None),
+        ("intro", "root", "intro.txt", Some("opening words")),
+        ("outro", "root", "outro.txt", Some("closing words")),
+    ])
+    .await;
+    let music = temp.path().join("music");
+    let (mut app, _receiver) = test_app(Config::default(), temp.path());
+    app.queue_downloads(vec![paused("intro", &music), paused("outro", &music)])
+        .expect("queue downloads");
+    send(&mut app, Message::Refresh).await;
+    // The app ends here without a close request.
+    drop(app);
+
+    let (mut app, _receiver) = test_app(Config::default(), temp.path());
+    app.mega = server.client();
+    let sender = app.runner_sender.clone().unwrap();
+    send(&mut app, Message::RunnerReady(sender)).await;
+
+    let restored = app.home.active_downloads();
+    assert_eq!(restored.len(), 2);
+    assert!(restored["intro"].is_paused());
+    assert_eq!(restored["outro"].final_path(), music.join("Live/outro.txt"));
+    app.session.take().unwrap().abort_background();
+}
+
+#[tokio::test]
+async fn failed_and_dismissed_downloads_update_the_saved_list() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let contents = recording();
+    let server = MegaServer::start(vec![damaged(&contents)], true).await;
+    let (mut app, mut receiver) = test_app(immediate_failure(), temp.path());
+    app.mega = server.client();
+    let output = temp.path().join("music");
+    app.queue_downloads(vec![QueuedDownload {
+        download: recording_download(&output, &contents),
+        source_url: "https://mega.nz/file/Rb3kQ1xT#key".to_string(),
+    }])
+    .expect("queue download");
+    run_until_drained(&mut app, &mut receiver).await;
+    send(&mut app, Message::Refresh).await;
+
+    let saved = persistence::load_from(&app.session_file).expect("load session");
+    let [record] = saved.as_slice() else {
+        panic!("expected one record, got {saved:?}");
+    };
+    assert_eq!(record.source_url, "https://mega.nz/file/Rb3kQ1xT#key");
+    let unverified = output.join("concert.wav.unverified");
+    assert_eq!(record.stopped, Some(StopReason::Unverified(unverified)));
+
+    let dismiss = HomeMessage::DismissDownload("Rb3kQ1xT".to_string());
+    let _ = app.update(Message::Home(dismiss));
+    send(&mut app, Message::Refresh).await;
+    assert!(!app.session_file.exists());
+}
+
+#[tokio::test]
+async fn an_older_list_never_replaces_a_newer_one() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let (mut app, _receiver) = test_app(Config::default(), temp.path());
+    app.queue_downloads(vec![paused("intro", temp.path())])
+        .expect("queue first");
+    let first_save = app.update(Message::Refresh);
+    app.queue_downloads(vec![paused("outro", temp.path())])
+        .expect("queue second");
+
+    let during_first_save = app.update(Message::Refresh);
+    assert_eq!(during_first_save.units(), 0, "one save at a time");
+    let close = app.update(Message::CloseRequested);
+    assert_eq!(close.units(), 0, "closing waits for the save");
+
+    assert!(run_task(&mut app, first_save).await, "the window closes");
+    assert_eq!(saved_handles(&app), ["intro", "outro"]);
+}
+
+#[tokio::test]
+async fn downloads_that_could_not_be_restored_stay_saved() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let contents = recording();
+    let session_file = temp.path().join(SESSION_FILE);
+    persistence::store(&session_file, &[unfinished_record("intro", temp.path())]).unwrap();
+
+    // Closing before anything was restored keeps the list.
+    let (mut app, _receiver) = test_app(Config::default(), temp.path());
+    assert!(send(&mut app, Message::CloseRequested).await);
+    assert_eq!(saved_handles(&app), ["intro"]);
+    drop(app);
+
+    // This server does not know the link, as if MEGA could not be reached.
+    let server = MegaServer::start(vec![contents.clone()], true).await;
+    let (mut app, mut receiver) = test_app(Config::default(), temp.path());
+    app.mega = server.client();
+    let sender = app.runner_sender.clone().unwrap();
+    send(&mut app, Message::RunnerReady(sender)).await;
+    app.queue_downloads(vec![QueuedDownload {
+        download: recording_download(temp.path(), &contents),
+        source_url: "https://mega.nz/file/Rb3kQ1xT#key".to_string(),
+    }])
+    .expect("queue another download");
+    run_until_drained(&mut app, &mut receiver).await;
+    send(&mut app, Message::Refresh).await;
+    assert_eq!(saved_handles(&app), ["intro"]);
+
+    assert_eq!(app.unrestored_count(), 1, "the user can see and remove it");
+
+    let _ = app.update(Message::Home(HomeMessage::RemoveUnrestored));
+    send(&mut app, Message::Refresh).await;
+    assert_eq!(app.unrestored_count(), 0);
+    assert!(!app.session_file.exists());
+}
+
+#[tokio::test]
+async fn a_damaged_list_is_kept_as_a_backup_and_does_not_block_closing() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    std::fs::write(temp.path().join(SESSION_FILE), r#"{ "version": 1, "rec"#).unwrap();
+    let (mut app, _receiver) = test_app(Config::default(), temp.path());
+    assert!(app.error_modal.as_ref().unwrap().contains("backup"));
+
+    app.queue_downloads(vec![paused("intro", temp.path())])
+        .expect("queue download");
+    assert!(send(&mut app, Message::CloseRequested).await);
+
+    assert_eq!(saved_handles(&app), ["intro"]);
+    let is_backup = |name: &str| name.starts_with("download-session.json.backup.");
+    let backups = std::fs::read_dir(temp.path())
+        .unwrap()
+        .filter(|entry| is_backup(&entry.as_ref().unwrap().file_name().to_string_lossy()));
+    assert_eq!(backups.count(), 1);
+}
+
+#[tokio::test]
+async fn a_download_cancelled_during_the_restore_stays_cancelled() {
+    use crate::app::RestoredDownloads;
+
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let saved = ["again", "unreachable"].map(|handle| unfinished_record(handle, temp.path()));
+    persistence::store(&temp.path().join(SESSION_FILE), &saved).expect("save session");
+    let (mut app, _receiver) = test_app(Config::default(), temp.path());
+
+    // While MEGA is slow to answer, the user imports one of them again and cancels it.
+    app.queue_downloads(vec![paused("again", temp.path())])
+        .expect("queue again");
+    let _ = app.update(Message::Home(HomeMessage::CancelDownloads));
+    let _ = app.update(Message::RestoreFinished(RestoredDownloads {
+        downloads: vec![paused("again", temp.path())],
+        stopped: vec![(
+            paused("again", temp.path()),
+            StopReason::Failed("timed out".to_string()),
+        )],
+        retained_records: saved.to_vec(),
+        errors: Vec::new(),
+    }));
+    send(&mut app, Message::Refresh).await;
+
+    assert!(!app.home.has_active_downloads());
+    assert!(stopped_statuses(&app.home).is_empty());
+    assert_eq!(saved_handles(&app), ["unreachable"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_damaged_list_that_cannot_be_set_aside_is_never_replaced() {
+    use std::fs::{Permissions, set_permissions};
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let damaged = r#"{ "version": 1, "rec"#;
+    std::fs::write(temp.path().join(SESSION_FILE), damaged).unwrap();
+    std::fs::write(temp.path().join("download-session.lock"), "").unwrap();
+    set_permissions(temp.path(), Permissions::from_mode(0o500)).unwrap();
+    let (mut app, _receiver) = test_app(Config::default(), temp.path());
+    set_permissions(temp.path(), Permissions::from_mode(0o700)).unwrap();
+
+    assert!(app.error_modal.as_ref().unwrap().contains("not saved"));
+    app.queue_downloads(vec![paused("intro", temp.path())])
+        .expect("queue download");
+    assert!(send(&mut app, Message::CloseRequested).await);
+    assert_eq!(std::fs::read_to_string(&app.session_file).unwrap(), damaged);
+}
+
+#[tokio::test]
+async fn without_a_lock_nothing_is_saved_and_the_user_knows() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    std::fs::create_dir(temp.path().join("download-session.lock")).unwrap();
+    let config = Config {
+        persist_download_sessions: false,
+        ..Config::default()
+    };
+    let (mut app, _receiver) = test_app(config, temp.path());
+    assert!(
+        app.error_modal.is_none(),
+        "nothing is lost with the setting off"
+    );
+    app.queue_downloads(vec![paused("intro", temp.path())])
+        .expect("queue download");
+
+    let turn_on = SettingsMessage::PersistDownloadSessionsChanged(true);
+    let _ = app.update(Message::Settings(turn_on));
+    send(&mut app, Message::Settings(SettingsMessage::SaveConfig)).await;
+
+    assert!(app.error_modal.as_ref().unwrap().contains("not saved"));
+    assert!(send(&mut app, Message::CloseRequested).await);
+    assert!(!app.session_file.exists());
+}
+
+#[tokio::test]
+async fn a_list_that_cannot_be_saved_is_reported_once_and_the_app_can_close() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let (mut app, _receiver) = test_app(Config::default(), temp.path());
+    // A folder in its place keeps the file from being written.
+    std::fs::create_dir_all(app.session_file.join("folder")).unwrap();
+    app.queue_downloads(vec![paused("intro", temp.path())])
+        .expect("queue download");
+
+    assert!(!send(&mut app, Message::CloseRequested).await);
+    assert!(app.error_modal.take().is_some());
+    send(&mut app, Message::Refresh).await;
+    assert!(app.error_modal.is_none(), "one report is enough");
+    assert!(send(&mut app, Message::CloseRequested).await);
+}
+
+#[tokio::test]
+async fn turning_the_setting_off_removes_the_list_even_during_a_save() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let (mut app, _receiver) = test_app(Config::default(), temp.path());
+    app.queue_downloads(vec![paused("intro", temp.path())])
+        .expect("queue download");
+    let save = app.update(Message::Refresh);
+
+    let turn = |on| Message::Settings(SettingsMessage::PersistDownloadSessionsChanged(on));
+    let _ = app.update(turn(false));
+    send(&mut app, Message::Settings(SettingsMessage::SaveConfig)).await;
+    run_task(&mut app, save).await;
+    send(&mut app, Message::Refresh).await;
+    assert!(!app.session_file.exists());
+
+    let _ = app.update(turn(true));
+    send(&mut app, Message::Settings(SettingsMessage::SaveConfig)).await;
+    assert_eq!(saved_handles(&app), ["intro"]);
+    app.session.take().unwrap().abort_background();
+}
+
+#[tokio::test]
+async fn a_second_copy_of_the_app_leaves_the_list_alone() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let (mut first, _first_receiver) = test_app(Config::default(), temp.path());
+    first
+        .queue_downloads(vec![paused("intro", temp.path())])
+        .expect("queue in the first copy");
+    send(&mut first, Message::Refresh).await;
+
+    let (mut second, _second_receiver) = test_app(Config::default(), temp.path());
+    assert!(
+        second
+            .error_modal
+            .as_ref()
+            .unwrap()
+            .contains("already open")
+    );
+    assert!(second.unrestored.is_empty());
+    second
+        .queue_downloads(vec![paused("outro", temp.path())])
+        .expect("queue in the second copy");
+    assert!(send(&mut second, Message::CloseRequested).await);
+    assert_eq!(saved_handles(&first), ["intro"]);
+
+    first.session.take().unwrap().abort_background();
+}
 
 #[tokio::test]
 async fn accepted_downloads_keep_the_details_needed_to_restore_them() {
@@ -32,7 +337,7 @@ async fn accepted_downloads_keep_the_details_needed_to_restore_them() {
         ),
         source_url: format!("https://mega.nz/folder/{share}#trusted-key"),
     };
-    let (mut app, _receiver) = test_app(Config::default());
+    let (mut app, _receiver) = test_app(Config::default(), temp.path());
 
     let accepted = app
         .queue_downloads(vec![queued("A1b2C3", "AbCdEf"), queued("D4e5F6", "GhIjKl")])
@@ -60,91 +365,11 @@ async fn accepted_downloads_keep_the_details_needed_to_restore_them() {
     );
 }
 
-#[test]
-fn failed_restore_records_survive_without_replacing_queued_records() {
-    let mut records = HashMap::from([(
-        "active-handle".to_string(),
-        DownloadSessionRecord {
-            source_url: "https://mega.nz/file/active#key".to_string(),
-            node_handle: "active-handle".to_string(),
-            output_root: None,
-            destination_dir: PathBuf::from("downloads/active"),
-            file_name: None,
-            expected_size: 4_096,
-            stopped: None,
-        },
-    )]);
-
-    retain_download_records(
-        &mut records,
-        vec![
-            DownloadSessionRecord {
-                source_url: "https://mega.nz/file/stale#key".to_string(),
-                node_handle: "active-handle".to_string(),
-                output_root: None,
-                destination_dir: PathBuf::from("downloads/stale"),
-                file_name: None,
-                expected_size: 4_096,
-                stopped: None,
-            },
-            DownloadSessionRecord {
-                source_url: "https://mega.nz/folder/retry#key".to_string(),
-                node_handle: "retry-handle".to_string(),
-                output_root: None,
-                destination_dir: PathBuf::from("downloads/retry"),
-                file_name: None,
-                expected_size: 8_192,
-                stopped: None,
-            },
-        ],
-    );
-
-    assert_eq!(records.len(), 2);
-    assert_eq!(
-        records["active-handle"].source_url,
-        "https://mega.nz/file/active#key"
-    );
-    assert_eq!(
-        records["retry-handle"].source_url,
-        "https://mega.nz/folder/retry#key"
-    );
-}
-
-#[test]
-fn closing_keeps_saved_downloads_only_while_they_are_still_being_restored() {
-    let temp = tempfile::TempDir::new().expect("temp dir");
-    let record = |handle: &str| DownloadSessionRecord {
-        source_url: format!("https://mega.nz/file/{handle}#key"),
-        node_handle: handle.to_string(),
-        output_root: None,
-        destination_dir: PathBuf::from("Live"),
-        file_name: None,
-        expected_size: 8_192,
-        stopped: None,
-    };
-    let (mut app, _receiver) = test_app(Config::default());
-    app.session_file = temp.path().join("download-session.json");
-    persistence::store(&app.session_file, &[record("saved")]).expect("save session");
-    app.download_records
-        .insert("queued".to_string(), record("queued"));
-    let handles = |app: &App| {
-        let records = app.records_to_save().expect("select records");
-        let mut handles: Vec<_> = records.into_iter().map(|r| r.node_handle).collect();
-        handles.sort();
-        handles
-    };
-
-    app.restore_pending = true;
-    assert_eq!(handles(&app), ["queued", "saved"]);
-    // Afterwards the app knows every download, so cancelled ones stay gone.
-    app.restore_pending = false;
-    assert_eq!(handles(&app), ["queued"]);
-}
-
 #[tokio::test]
 async fn accepted_restored_download_is_visible_with_seeded_progress() {
     use crate::app::RestoredDownloads;
 
+    let temp = tempfile::TempDir::new().expect("temp dir");
     let file = MegaFile::new(
         file_node("restored-handle", "restored.bin", 1_024),
         PathBuf::from("saved"),
@@ -152,9 +377,12 @@ async fn accepted_restored_download_is_visible_with_seeded_progress() {
     let download = Download::new(&file, Path::new("downloads"));
     download.set_downloaded(256);
     download.pause();
-    let (mut app, _receiver) = test_app(Config::default());
+    let session_file = temp.path().join(SESSION_FILE);
+    let record = unfinished_record("restored-handle", temp.path());
+    persistence::store(&session_file, &[record]).expect("save session");
+    let (mut app, _receiver) = test_app(Config::default(), temp.path());
 
-    let _ = app.update(Message::RestoreFinished(Ok(RestoredDownloads {
+    let _ = app.update(Message::RestoreFinished(RestoredDownloads {
         downloads: vec![QueuedDownload {
             download,
             source_url: "https://mega.nz/file/restored#key".to_string(),
@@ -162,7 +390,7 @@ async fn accepted_restored_download_is_visible_with_seeded_progress() {
         stopped: Vec::new(),
         retained_records: Vec::new(),
         errors: Vec::new(),
-    })));
+    }));
     app.session.take().unwrap().abort_background();
 
     let visible = &app.home.active_downloads()["restored-handle"];
@@ -193,15 +421,14 @@ async fn saved_downloads_are_restored_in_the_folder_they_were_started_in() {
     };
 
     let restored = restore_records(
-        &server.client(),
+        server.client(),
         vec![
             record("intro", Some(temp.path().to_path_buf())),
             // Written by 1.4.4, which only knew the default folder.
             record("outro", None),
         ],
     )
-    .await
-    .expect("restore downloads");
+    .await;
 
     assert!(restored.errors.is_empty(), "{:?}", restored.errors);
     let download = |handle: &str| {
@@ -217,38 +444,6 @@ async fn saved_downloads_are_restored_in_the_folder_they_were_started_in() {
         download("outro").final_path(),
         Path::new("downloads/Live/outro.txt")
     );
-}
-
-#[tokio::test]
-async fn failed_downloads_are_saved_when_a_session_ends() {
-    let temp = tempfile::TempDir::new().expect("temp dir");
-    let contents = recording();
-    let server = MegaServer::start(vec![damaged(&contents)], true).await;
-    let (mut app, mut receiver) = test_app(immediate_failure());
-    app.mega = server.client();
-    app.persist_download_sessions = true;
-    app.session_file = temp.path().join("download-session.json");
-    let output = temp.path().join("music");
-
-    app.queue_downloads(vec![QueuedDownload {
-        download: recording_download(&output, &contents),
-        source_url: "https://mega.nz/file/Rb3kQ1xT#key".to_string(),
-    }])
-    .expect("queue download");
-    run_until_drained(&mut app, &mut receiver).await;
-
-    let saved = persistence::load_from(&app.session_file).expect("load session");
-    let [record] = saved.as_slice() else {
-        panic!("expected one record, got {saved:?}");
-    };
-    assert_eq!(record.source_url, "https://mega.nz/file/Rb3kQ1xT#key");
-    let unverified = output.join("concert.wav.unverified");
-    assert_eq!(record.stopped, Some(StopReason::Unverified(unverified)));
-
-    let _ = app.update(Message::Home(HomeMessage::DismissDownload(
-        "Rb3kQ1xT".to_string(),
-    )));
-    assert!(app.records_to_save().expect("select records").is_empty());
 }
 
 #[tokio::test]
@@ -274,14 +469,10 @@ async fn stopped_downloads_return_after_a_restart_and_can_all_be_retried() {
         expected_size: size,
         stopped,
     };
-    let (mut app, mut receiver) = test_app(Config::default());
-    app.mega = server.client();
-    app.persist_download_sessions = true;
-    app.session_file = temp.path().join("download-session.json");
     // The unverified copy itself has been deleted since the last run.
     let missing_copy = output.join("Live/damaged.txt.unverified");
     persistence::store(
-        &app.session_file,
+        &temp.path().join(SESSION_FILE),
         &[
             record(
                 "failed",
@@ -299,8 +490,10 @@ async fn stopped_downloads_return_after_a_restart_and_can_all_be_retried() {
     )
     .expect("save session");
 
-    let restored = restore_downloads(server.client(), app.session_file.clone()).await;
-    let _ = app.update(Message::RestoreFinished(restored));
+    let (mut app, mut receiver) = test_app(Config::default(), temp.path());
+    app.mega = server.client();
+    let sender = app.runner_sender.clone().unwrap();
+    send(&mut app, Message::RunnerReady(sender)).await;
 
     let mut statuses = stopped_statuses(&app.home);
     statuses.sort();
@@ -312,7 +505,8 @@ async fn stopped_downloads_return_after_a_restart_and_can_all_be_retried() {
     );
     assert_eq!(statuses[1], ("failed.txt", "Failed: connection reset"));
     assert!(app.home.active_downloads()["paused"].is_paused());
-    assert_eq!(app.records_to_save().expect("select records").len(), 3);
+    send(&mut app, Message::Refresh).await;
+    assert_eq!(saved_handles(&app), ["damaged", "failed", "paused"]);
 
     let _ = app.update(Message::Home(HomeMessage::RetryDownloads));
     assert!(stopped_statuses(&app.home).is_empty());
@@ -327,34 +521,8 @@ async fn stopped_downloads_return_after_a_restart_and_can_all_be_retried() {
         let saved = std::fs::read_to_string(output.join("Live").join(name));
         assert_eq!(saved.expect(name), contents);
     }
+    send(&mut app, Message::Refresh).await;
     assert!(!app.session_file.exists(), "nothing is left to save");
-}
-
-#[test]
-fn closing_before_the_restore_begins_keeps_the_saved_session() {
-    let temp = tempfile::TempDir::new().expect("temp dir");
-    let app = App::from_config(
-        Config {
-            persist_download_sessions: true,
-            ..Config::default()
-        },
-        temp.path(),
-        None,
-    );
-    let saved = DownloadSessionRecord {
-        source_url: "https://mega.nz/file/saved#key".to_string(),
-        node_handle: "saved".to_string(),
-        output_root: None,
-        destination_dir: PathBuf::from("Live"),
-        file_name: None,
-        expected_size: 8_192,
-        stopped: None,
-    };
-    persistence::store(&app.session_file, std::slice::from_ref(&saved)).expect("save");
-
-    // The window closes before the runner is ready, so nothing was restored.
-    assert!(app.runner_sender.is_none());
-    assert_eq!(app.records_to_save().expect("select records"), [saved]);
 }
 
 #[tokio::test]
@@ -388,7 +556,7 @@ async fn blocked_destinations_do_not_hide_saved_downloads() {
     };
 
     let restored = restore_records(
-        &server.client(),
+        server.client(),
         vec![
             record("folder", &music, failed.clone()),
             record("parent", &blocked, failed),
@@ -396,8 +564,7 @@ async fn blocked_destinations_do_not_hide_saved_downloads() {
             record("ordinary", &music, None),
         ],
     )
-    .await
-    .expect("restore downloads");
+    .await;
 
     let handles = |downloads: Vec<&QueuedDownload>| {
         let mut handles: Vec<_> = downloads
