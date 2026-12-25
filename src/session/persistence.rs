@@ -98,7 +98,12 @@ struct SessionFileRef<'a> {
 /// Claims the session file for this copy of the app until the returned file is
 /// closed. Saving replaces the session file, so the lock is on a file beside it.
 pub(crate) fn lock(path: &Path) -> std::result::Result<File, TryLockError> {
-    let lock = File::create(path.with_extension("lock")).map_err(TryLockError::Error)?;
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))
+        .map_err(TryLockError::Error)?;
     lock.try_lock()?;
     Ok(lock)
 }
@@ -116,11 +121,7 @@ pub(crate) fn load_from(path: &Path) -> Result<Vec<DownloadSessionRecord>> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            // The next save would replace it, and it may still hold downloads.
-            fs::rename(path, backup_path(path))?;
-            return Err(error.into());
-        }
+        Err(error) => return Err(error.into()),
     };
 
     let parsed = serde_json::from_reader::<_, SessionFile>(file).and_then(|file| {
@@ -136,14 +137,20 @@ pub(crate) fn load_from(path: &Path) -> Result<Vec<DownloadSessionRecord>> {
     match parsed {
         Ok(records) => Ok(records),
         Err(error) => {
-            let backup = backup_path(path);
-            fs::copy(path, &backup)?;
             if let Some(version) = extract_version(path) {
                 return Err(Error::UnsupportedVersion(version));
             }
             Err(error.into())
         }
     }
+}
+
+/// Moves a session file that cannot be loaded out of the way, so that saving
+/// does not replace it. Returns its new path.
+pub(crate) fn set_aside(path: &Path) -> io::Result<PathBuf> {
+    let backup = backup_path(path);
+    fs::rename(path, &backup)?;
+    Ok(backup)
 }
 
 fn extract_version(path: &Path) -> Option<u32> {
@@ -161,10 +168,11 @@ pub(crate) fn save_to(path: &Path, records: &[DownloadSessionRecord]) -> Result<
         records,
     })?;
     let temporary_path = temporary_path(path);
+    // A crash can leave this file behind.
+    remove_from(&temporary_path)?;
     let result = (|| {
         let mut options = OpenOptions::new();
-        // A crash can leave this file behind. The next save writes over it.
-        options.write(true).create(true).truncate(true);
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -384,6 +392,8 @@ mod tests {
     fn saving_replaces_an_existing_session_file() {
         let temp = TempDir::new().expect("temp dir");
         let path = temp.path().join(SESSION_FILE);
+        let leftover = temporary_path(&path);
+        std::fs::write(&leftover, "{ \"version\": 1, \"rec").expect("write leftover of a crash");
         let mut replacement = record();
         replacement.node_handle = "replacement-node-handle".to_string();
         replacement.destination_dir = PathBuf::from("downloads/restored");
@@ -404,6 +414,24 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn saving_and_locking_never_write_through_a_symlink() {
+        let temp = TempDir::new().expect("temp dir");
+        let path = temp.path().join(SESSION_FILE);
+        let target = temp.path().join("notes.txt");
+        std::fs::write(&target, "shopping list").expect("write target");
+        for link in [temporary_path(&path), path.with_extension("lock")] {
+            std::os::unix::fs::symlink(&target, link).expect("create symlink");
+        }
+
+        let _lock = lock(&path).expect("lock session");
+        save_to(&path, &[record()]).expect("save session");
+
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "shopping list");
+        assert_eq!(load_from(&path).expect("load session"), [record()]);
+    }
+
     #[test]
     fn missing_session_loads_empty_and_remove_is_idempotent() {
         let temp = TempDir::new().expect("temp dir");
@@ -414,39 +442,29 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_session_is_backed_up_before_error() {
+    fn a_damaged_session_is_reported_and_can_be_set_aside() {
         let temp = TempDir::new().expect("temp dir");
         let path = temp.path().join(SESSION_FILE);
         std::fs::write(&path, b"not json").expect("write corrupt session");
 
         assert!(matches!(load_from(&path), Err(Error::Json(_))));
-        let backups: Vec<_> = std::fs::read_dir(temp.path())
-            .expect("read temp dir")
-            .filter_map(|entry| entry.ok())
-            .filter(|entry| entry.file_name().to_string_lossy().contains(".backup."))
-            .collect();
-        assert_eq!(backups.len(), 1);
-        assert_eq!(
-            std::fs::read(backups[0].path()).expect("read backup"),
-            b"not json"
-        );
+        let backup = set_aside(&path).expect("set aside");
+
+        assert_eq!(std::fs::read(backup).expect("read backup"), b"not json");
+        assert!(load_from(&path).expect("load missing session").is_empty());
     }
 
     #[test]
-    fn unknown_version_is_backed_up_before_error() {
+    fn an_unknown_version_is_reported_and_left_in_place() {
         let temp = TempDir::new().expect("temp dir");
         let path = temp.path().join(SESSION_FILE);
-        std::fs::write(&path, br#"{"version":99,"records":[]}"#).expect("write unknown version");
+        let contents = r#"{"version":99,"records":[]}"#;
+        std::fs::write(&path, contents).expect("write unknown version");
 
         assert!(matches!(
             load_from(&path),
             Err(Error::UnsupportedVersion(99))
         ));
-        assert!(
-            std::fs::read_dir(temp.path())
-                .expect("read temp dir")
-                .filter_map(|entry| entry.ok())
-                .any(|entry| entry.file_name().to_string_lossy().contains(".backup."))
-        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
     }
 }

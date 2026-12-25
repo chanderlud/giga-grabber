@@ -16,7 +16,6 @@ use iced::font::{Family, Weight};
 use iced::time::every;
 use iced::widget::{Row, container, text};
 use iced::{Element, Font, Length, Subscription, Task, Theme, window};
-use log::warn;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{File, TryLockError};
@@ -32,6 +31,8 @@ mod metrics;
 mod screens;
 mod styles;
 mod update_check;
+
+const NOT_SAVED: &str = "Downloads in this window are not saved for the next start.";
 
 pub(crate) const MONOSPACE: Font = Font {
     family: Family::Name("Inconsolata"),
@@ -54,12 +55,13 @@ pub(crate) struct App {
     session_file: PathBuf,
     /// Keeps other copies of the app away from the session file while this one runs.
     _session_lock: Option<File>,
-    /// Another copy of the app uses the session file, so this one leaves it alone.
-    session_in_use: bool,
+    /// Why this window leaves the session file alone, when it does.
+    save_blocked: Option<String>,
     /// Saved downloads that are still being restored, or could not be restored
     /// this time. They stay in the session file.
     unrestored: HashMap<String, DownloadSessionRecord>,
     restore_started: bool,
+    restore_finished: bool,
     /// The session file does not match the download list yet.
     unsaved_changes: bool,
     save_running: bool,
@@ -109,32 +111,38 @@ impl App {
         };
 
         let session_file = data_dir.join(SESSION_FILE);
-        let (session_lock, session_in_use) = match persistence::lock(&session_file) {
-            Ok(lock) => (Some(lock), false),
-            Err(TryLockError::WouldBlock) => (None, true),
+        let (session_lock, mut save_blocked) = match persistence::lock(&session_file) {
+            Ok(lock) => (Some(lock), None),
+            Err(TryLockError::WouldBlock) => {
+                let reason = format!("Giga Grabber is already open. {NOT_SAVED}");
+                (None, Some(reason))
+            }
             Err(TryLockError::Error(error)) => {
-                warn!("Cannot lock the download session: {error}");
-                (None, false)
+                let reason = format!("Cannot lock the saved downloads: {error}. {NOT_SAVED}");
+                (None, Some(reason))
             }
         };
-        // A file left from before the setting was turned off has to go.
-        let mut unsaved_changes = !persist_download_sessions;
         let mut unrestored = HashMap::new();
-        if persist_download_sessions && session_in_use {
-            error_modal.get_or_insert_with(|| {
-                "Giga Grabber is already open. Downloads in this window are not saved for the next start."
-                    .to_string()
-            });
-        } else if persist_download_sessions {
+        if persist_download_sessions && save_blocked.is_none() {
             match persistence::load_from(&session_file) {
                 Ok(records) => unrestored = records_by_handle(records),
-                Err(error) => {
-                    unsaved_changes = true;
-                    error_modal.get_or_insert_with(|| {
-                        format!("Failed to restore downloads: {error}. The saved list was kept as a backup in {}.", data_dir.display())
-                    });
-                }
+                Err(error) => match persistence::set_aside(&session_file) {
+                    Ok(backup) => {
+                        error_modal.get_or_insert_with(|| {
+                            let backup = backup.display();
+                            format!("Failed to restore downloads: {error}. The saved list was kept as {backup}.")
+                        });
+                    }
+                    // Saving would replace the only copy.
+                    Err(_) => {
+                        save_blocked =
+                            Some(format!("Failed to restore downloads: {error}. {NOT_SAVED}"));
+                    }
+                },
             }
+        }
+        if persist_download_sessions && let Some(reason) = &save_blocked {
+            error_modal.get_or_insert_with(|| reason.clone());
         }
 
         Self {
@@ -151,10 +159,12 @@ impl App {
             config_file: data_dir.join(CONFIG_FILE),
             session_file,
             _session_lock: session_lock,
-            session_in_use,
+            save_blocked,
             unrestored,
             restore_started: false,
-            unsaved_changes,
+            restore_finished: false,
+            // A file left from before the setting was turned off has to go.
+            unsaved_changes: !persist_download_sessions,
             save_running: false,
             save_failed: false,
             close_pending: false,
@@ -300,13 +310,23 @@ impl App {
                     Message::RestoreFinished,
                 )
             }
-            Message::RestoreFinished(restored) => {
+            Message::RestoreFinished(mut restored) => {
+                self.restore_finished = true;
+                // The user may have queued some of them again in the meantime,
+                // and even cancelled them since.
+                let is_waiting = |handle: &String| self.unrestored.contains_key(handle);
+                restored
+                    .downloads
+                    .retain(|queued| is_waiting(&queued.download.node.handle));
+                restored
+                    .stopped
+                    .retain(|(queued, _)| is_waiting(&queued.download.node.handle));
+                restored
+                    .retained_records
+                    .retain(|record| is_waiting(&record.node_handle));
+
                 for (queued, reason) in restored.stopped {
-                    // The user may have queued the file again in the meantime.
-                    let handle = &queued.download.node.handle;
-                    if !self.download_records.contains_key(handle) {
-                        self.add_stopped_download(queued, reason);
-                    }
+                    self.add_stopped_download(queued, reason);
                 }
                 if !restored.errors.is_empty() {
                     self.home.add_error(restored.errors.join("\n"));
@@ -403,6 +423,9 @@ impl App {
                     if persist != self.persist_download_sessions {
                         self.persist_download_sessions = persist;
                         self.unsaved_changes = true;
+                        if persist {
+                            self.error_modal = self.save_blocked.clone();
+                        }
                     }
                     if !persist {
                         self.unrestored.clear();
@@ -491,6 +514,7 @@ impl App {
                     .view(
                         self.settings.config.layout,
                         self.quota_notice(SystemTime::now()),
+                        self.unrestored_count(),
                     )
                     .map(Message::Home),
             ),
@@ -557,7 +581,6 @@ impl App {
                     session.abort_background();
                 }
                 self.session = None;
-                self.unrestored.clear();
                 self.keep_stopped_records();
                 Task::none()
             }
@@ -572,6 +595,11 @@ impl App {
                 if let Err(error) = self.queue_downloads(retries) {
                     self.error_modal = Some(error);
                 }
+                Task::none()
+            }
+            HomeAction::RemoveUnrestored => {
+                self.unrestored.clear();
+                self.unsaved_changes = true;
                 Task::none()
             }
             HomeAction::Dismissed(handle) => {
@@ -629,6 +657,15 @@ impl App {
             "Resume the downloads to try again.".to_string()
         };
         Some(format!("MEGA's bandwidth limit was reached. {next}"))
+    }
+
+    /// How many saved downloads could not be restored since the app started.
+    fn unrestored_count(&self) -> usize {
+        if self.restore_finished {
+            self.unrestored.len()
+        } else {
+            0
+        }
     }
 
     fn handle_runner_message(&mut self, message: RunnerMessage) {
@@ -706,7 +743,7 @@ impl App {
     /// Writes the download list to the session file when it has changed. Only one
     /// save runs at a time, so an older list never replaces a newer one.
     fn save_session(&mut self) -> Task<Message> {
-        if !self.unsaved_changes || self.save_running || self.session_in_use {
+        if !self.unsaved_changes || self.save_running || self.save_blocked.is_some() {
             return Task::none();
         }
         self.unsaved_changes = false;
@@ -772,7 +809,7 @@ impl App {
             // The end of that save continues here.
             return Task::none();
         }
-        if self.unsaved_changes && !self.session_in_use {
+        if self.unsaved_changes && self.save_blocked.is_none() {
             return self.save_session();
         }
         self.close_window()

@@ -36,6 +36,7 @@ pub(crate) enum Message {
     RetryDownload(String),
     RetryDownloads,
     DismissDownload(String),
+    RemoveUnrestored,
 }
 
 pub(crate) enum Action {
@@ -43,6 +44,7 @@ pub(crate) enum Action {
     StopWorkers,
     Retry(Vec<QueuedDownload>),
     Dismissed(String),
+    RemoveUnrestored,
 }
 
 impl Home {
@@ -158,6 +160,7 @@ impl Home {
                 self.remove_stopped_download(&id);
                 Action::Dismissed(id)
             }
+            Message::RemoveUnrestored => Action::RemoveUnrestored,
         }
     }
 
@@ -169,11 +172,13 @@ impl Home {
         }
     }
 
-    /// `notice` explains why downloads are waiting, when they are.
+    /// `notice` explains why downloads are waiting, when they are. `unrestored`
+    /// counts saved downloads that could not be brought back.
     pub(crate) fn view(
         &self,
         layout: DownloadsLayout,
         notice: Option<String>,
+        unrestored: usize,
     ) -> Element<'_, Message> {
         let mut download_list = Column::new();
 
@@ -238,6 +243,33 @@ impl Home {
                     .style(styles::container::download_list_style())
                     .padding(8)
                     .width(Length::Fill),
+            );
+        }
+
+        if unrestored > 0 {
+            let explanation = if unrestored == 1 {
+                "1 saved download could not be restored. It is tried again at the next start."
+                    .to_string()
+            } else {
+                format!(
+                    "{unrestored} saved downloads could not be restored. They are tried again at the next start."
+                )
+            };
+            panels = panels.push(
+                container(
+                    Row::new()
+                        .spacing(8)
+                        .align_y(Vertical::Center)
+                        .push(text(explanation).style(text::warning).width(Length::Fill))
+                        .push(
+                            button(" Remove ")
+                                .on_press(Message::RemoveUnrestored)
+                                .style(styles::button::warning),
+                        ),
+                )
+                .style(styles::container::download_list_style())
+                .padding(8)
+                .width(Length::Fill),
             );
         }
 

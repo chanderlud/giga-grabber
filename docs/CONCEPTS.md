@@ -8,7 +8,7 @@ Shared domain vocabulary for this project — entities, named processes, and sta
 A durable snapshot of unfinished GUI transfers containing the source identity and destination needed to reconstruct them after a restart or a crash. It is on for new users, and only the first running copy of the app uses it.
 
 ### Download Session Record
-One persisted transfer identity within a Download Session; newly created records require queue acceptance, completed and cancelled transfers remove their records, and stopped downloads keep theirs with the reason, while a failed source refetch retains a record until a later restore succeeds or bulk cancellation clears it.
+One persisted transfer identity within a Download Session; newly created records require queue acceptance, completed and cancelled transfers remove their records, and stopped downloads keep theirs with the reason, while a failed source refetch retains a record until a later restore succeeds or the user removes it from the Home screen.
 
 ### Restored Download
 A reconstructed unfinished transfer that begins paused and obtains resumable progress from its partial output, requiring an explicit resume before transfer work continues.

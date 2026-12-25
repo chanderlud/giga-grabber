@@ -154,9 +154,12 @@ async fn downloads_that_could_not_be_restored_stay_saved() {
     send(&mut app, Message::Refresh).await;
     assert_eq!(saved_handles(&app), ["intro"]);
 
-    let _ = app.update(Message::Home(HomeMessage::CancelDownloads));
+    assert_eq!(app.unrestored_count(), 1, "the user can see and remove it");
+
+    let _ = app.update(Message::Home(HomeMessage::RemoveUnrestored));
     send(&mut app, Message::Refresh).await;
-    assert!(!app.session_file.exists(), "cancelling all clears the list");
+    assert_eq!(app.unrestored_count(), 0);
+    assert!(!app.session_file.exists());
 }
 
 #[tokio::test]
@@ -176,6 +179,81 @@ async fn a_damaged_list_is_kept_as_a_backup_and_does_not_block_closing() {
         .unwrap()
         .filter(|entry| is_backup(&entry.as_ref().unwrap().file_name().to_string_lossy()));
     assert_eq!(backups.count(), 1);
+}
+
+#[tokio::test]
+async fn a_download_cancelled_during_the_restore_stays_cancelled() {
+    use crate::app::RestoredDownloads;
+
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let saved = ["again", "unreachable"].map(|handle| unfinished_record(handle, temp.path()));
+    persistence::store(&temp.path().join(SESSION_FILE), &saved).expect("save session");
+    let (mut app, _receiver) = test_app(Config::default(), temp.path());
+
+    // While MEGA is slow to answer, the user imports one of them again and cancels it.
+    app.queue_downloads(vec![paused("again", temp.path())])
+        .expect("queue again");
+    let _ = app.update(Message::Home(HomeMessage::CancelDownloads));
+    let _ = app.update(Message::RestoreFinished(RestoredDownloads {
+        downloads: vec![paused("again", temp.path())],
+        stopped: vec![(
+            paused("again", temp.path()),
+            StopReason::Failed("timed out".to_string()),
+        )],
+        retained_records: saved.to_vec(),
+        errors: Vec::new(),
+    }));
+    send(&mut app, Message::Refresh).await;
+
+    assert!(!app.home.has_active_downloads());
+    assert!(stopped_statuses(&app.home).is_empty());
+    assert_eq!(saved_handles(&app), ["unreachable"]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_damaged_list_that_cannot_be_set_aside_is_never_replaced() {
+    use std::fs::{Permissions, set_permissions};
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let damaged = r#"{ "version": 1, "rec"#;
+    std::fs::write(temp.path().join(SESSION_FILE), damaged).unwrap();
+    std::fs::write(temp.path().join("download-session.lock"), "").unwrap();
+    set_permissions(temp.path(), Permissions::from_mode(0o500)).unwrap();
+    let (mut app, _receiver) = test_app(Config::default(), temp.path());
+    set_permissions(temp.path(), Permissions::from_mode(0o700)).unwrap();
+
+    assert!(app.error_modal.as_ref().unwrap().contains("not saved"));
+    app.queue_downloads(vec![paused("intro", temp.path())])
+        .expect("queue download");
+    assert!(send(&mut app, Message::CloseRequested).await);
+    assert_eq!(std::fs::read_to_string(&app.session_file).unwrap(), damaged);
+}
+
+#[tokio::test]
+async fn without_a_lock_nothing_is_saved_and_the_user_knows() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    std::fs::create_dir(temp.path().join("download-session.lock")).unwrap();
+    let config = Config {
+        persist_download_sessions: false,
+        ..Config::default()
+    };
+    let (mut app, _receiver) = test_app(config, temp.path());
+    assert!(
+        app.error_modal.is_none(),
+        "nothing is lost with the setting off"
+    );
+    app.queue_downloads(vec![paused("intro", temp.path())])
+        .expect("queue download");
+
+    let turn_on = SettingsMessage::PersistDownloadSessionsChanged(true);
+    let _ = app.update(Message::Settings(turn_on));
+    send(&mut app, Message::Settings(SettingsMessage::SaveConfig)).await;
+
+    assert!(app.error_modal.as_ref().unwrap().contains("not saved"));
+    assert!(send(&mut app, Message::CloseRequested).await);
+    assert!(!app.session_file.exists());
 }
 
 #[tokio::test]
@@ -299,6 +377,9 @@ async fn accepted_restored_download_is_visible_with_seeded_progress() {
     let download = Download::new(&file, Path::new("downloads"));
     download.set_downloaded(256);
     download.pause();
+    let session_file = temp.path().join(SESSION_FILE);
+    let record = unfinished_record("restored-handle", temp.path());
+    persistence::store(&session_file, &[record]).expect("save session");
     let (mut app, _receiver) = test_app(Config::default(), temp.path());
 
     let _ = app.update(Message::RestoreFinished(RestoredDownloads {

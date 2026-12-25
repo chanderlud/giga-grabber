@@ -3,7 +3,7 @@ use crate::app::{App, Message};
 use crate::config::Config;
 use futures::StreamExt;
 use iced::Task;
-use iced_runtime::{Action, task::into_stream};
+use iced_runtime::{Action, task::into_stream, window};
 use std::path::Path;
 use std::time::Duration;
 use tokio::sync::mpsc::{Receiver, channel};
@@ -22,9 +22,10 @@ fn test_app(config: Config, data_dir: &Path) -> (App, Receiver<RunnerMessage>) {
     (app, receiver)
 }
 
-/// Runs a task and everything that follows from it, as iced would. Returns
-/// whether the app asked to close its window.
+/// Runs a task and everything that follows from it, as iced would with one
+/// window open. Returns whether the app closed that window.
 async fn run_task(app: &mut App, task: Task<Message>) -> bool {
+    let open_window = iced::window::Id::unique();
     let mut closes_window = false;
     let mut tasks = vec![task];
     while let Some(task) = tasks.pop() {
@@ -34,7 +35,10 @@ async fn run_task(app: &mut App, task: Task<Message>) -> bool {
         while let Some(action) = actions.next().await {
             match action {
                 Action::Output(message) => tasks.push(app.update(message)),
-                Action::Window(_) => closes_window = true,
+                Action::Window(window::Action::GetLatest(answer)) => {
+                    answer.send(Some(open_window)).expect("the app waits");
+                }
+                Action::Window(window::Action::Close(id)) => closes_window = id == open_window,
                 _ => (),
             }
         }

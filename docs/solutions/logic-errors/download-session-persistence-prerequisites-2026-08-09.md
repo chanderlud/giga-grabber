@@ -27,7 +27,7 @@ tags:
 
 ## Problem
 
-Download-session persistence must save enough provenance to reconstruct unfinished GUI work, while avoiding records for rejected, completed, or cancelled transfers. A failed source refetch initially retains its record for a later restore attempt, unless bulk cancellation clears it.
+Download-session persistence must save enough provenance to reconstruct unfinished GUI work, while avoiding records for rejected, completed, or cancelled transfers. A failed source refetch initially retains its record for a later restore attempt, unless the user removes it from the Home screen.
 
 ## Symptoms
 
@@ -42,9 +42,9 @@ Download-session persistence must save enough provenance to reconstruct unfinish
 
 ## Solution
 
-Maintain `DownloadSessionRecord` entries for accepted GUI downloads, save those records whenever they change, and remove records as transfers become terminal or the session drains. When a source refetch fails during restore, retain its record for a later launch unless bulk cancellation clears it. Store only source URL, node handle, destination directory, and expected size.
+Maintain `DownloadSessionRecord` entries for accepted GUI downloads, save those records whenever they change, and remove records as transfers become terminal or the session drains. When a source refetch fails during restore, retain its record for a later launch unless the user removes it from the Home screen. Store only source URL, node handle, destination directory, and expected size.
 
-Since 1.5.2, a change to the list marks it as unsaved, and the one-second refresh saves it in the background. One save runs at a time, so an older list never replaces a newer one, and closing waits for it. An empty list removes the file. The app loads the file once at startup and holds a lock beside it, so a second running copy leaves it alone.
+Since 1.5.2, a change to the list marks it as unsaved, and the one-second refresh saves it in the background. One save runs at a time, so an older list never replaces a newer one, and closing waits for it. An empty list removes the file. The app loads the file once at startup and holds a lock beside it, so a second running copy leaves it alone. Without the lock, or when a damaged file cannot be set aside, the window never writes the file and tells the user.
 
 On startup, load the records, refetch their public source nodes, validate the node handle, kind, and expected size, then call `Download::restore`. That constructor pauses valid restored downloads and derives displayed progress from the partial file length.
 
@@ -59,7 +59,7 @@ Both `config.json` and `download-session.json` are in the data folder from `src/
 ## Prevention
 
 - Save the settings form before expecting the runtime persistence gate to change.
-- Add records only after queue acceptance; remove them on terminal transfer events and drain, and document that retryable restore records are also cleared by bulk cancellation.
+- Add records only after queue acceptance; remove them on terminal transfer events and drain, and document that retryable restore records stay until the user removes them.
 - Restore downloads paused, then require an explicit resume before transfer work begins.
 - Cover serialization round trips, missing and corrupt session files, queue acceptance provenance, and paused restored downloads.
 
