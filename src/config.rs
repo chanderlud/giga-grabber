@@ -16,7 +16,6 @@ use std::fs::File;
 use std::io;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "gui")]
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
@@ -364,14 +363,34 @@ fn build_vanilla_theme() -> Theme {
     )
 }
 
+struct Folders {
+    data: PathBuf,
+    downloads: PathBuf,
+}
+
+static FOLDERS: OnceLock<Folders> = OnceLock::new();
+
+/// Sets where the app keeps its own files and, by default, downloads. For systems
+/// that give each app its own storage. Call it before anything else in this crate.
+pub fn set_folders(data: PathBuf, downloads: PathBuf) {
+    // The folders of a running app stay the same.
+    let _ = FOLDERS.set(Folders { data, downloads });
+}
+
 /// Folder for the config, the saved session and the log.
 pub(crate) fn data_dir() -> PathBuf {
+    if let Some(folders) = FOLDERS.get() {
+        return folders.data.clone();
+    }
     // Without a home folder, the files go where the app was started.
     dirs::data_local_dir().map_or_else(PathBuf::new, |folder| folder.join("giga-grabber"))
 }
 
 /// Folder for downloads when the user has not chosen one.
 pub(crate) fn default_download_dir() -> PathBuf {
+    if let Some(folders) = FOLDERS.get() {
+        return folders.downloads.clone();
+    }
     // Linux only names a download folder when the desktop has set one up.
     dirs::download_dir()
         .or_else(|| dirs::home_dir().map(|home| home.join("Downloads")))

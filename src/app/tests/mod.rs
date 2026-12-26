@@ -1,5 +1,5 @@
 use crate::RunnerMessage;
-use crate::app::{App, Message};
+use crate::app::{App, Host, Message};
 use crate::config::Config;
 use futures::StreamExt;
 use iced::Task;
@@ -10,6 +10,7 @@ use tokio::sync::mpsc::{Receiver, channel};
 use tokio::time::timeout;
 
 mod bandwidth_limit;
+mod host;
 mod saved_sessions;
 mod settings;
 mod stopped_downloads;
@@ -17,7 +18,7 @@ mod stopped_downloads;
 /// An app that keeps its files in `data_dir`.
 fn test_app(config: Config, data_dir: &Path) -> (App, Receiver<RunnerMessage>) {
     let (sender, receiver) = channel(64);
-    let mut app = App::from_config(config, data_dir, None);
+    let mut app = App::from_config(Host::default(), config, data_dir, None);
     app.runner_sender = Some(sender);
     (app, receiver)
 }

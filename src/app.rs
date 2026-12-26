@@ -1,4 +1,4 @@
-use crate::app::components::{modal, nav_sidebar};
+use crate::app::components::{modal, navigation};
 use crate::app::helpers::*;
 use crate::app::screens::choose_files::QueuedDownload;
 use crate::app::screens::import::ImportedFiles;
@@ -13,24 +13,32 @@ use crate::{
     format_wait,
 };
 use iced::font::{Family, Weight};
+use iced::keyboard::{self, Key, key::Named};
+use iced::theme::Mode;
 use iced::time::every;
-use iced::widget::{Row, container, text};
-use iced::{Element, Font, Length, Subscription, Task, Theme, window};
+use iced::widget::{Column, Row, container, responsive, text};
+use iced::{Element, Font, Length, Padding, Subscription, Task, Theme, system, window};
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc::Sender as TokioSender;
 use tokio::task::spawn_blocking;
 
 mod components;
+mod file_picker;
 mod helpers;
+mod host;
 mod metrics;
 mod screens;
 mod styles;
 mod update_check;
+
+pub use host::Host;
+
+/// Below this width the pages use one column and the navigation moves to the bottom.
+const NARROW_WIDTH: f32 = 500.0;
 
 const NOT_SAVED: &str = "Downloads in this window are not saved for the next start.";
 
@@ -41,6 +49,9 @@ pub(crate) const MONOSPACE: Font = Font {
 };
 
 pub(crate) struct App {
+    host: Host,
+    /// Space covered by system bars and the on-screen keyboard.
+    insets: Padding,
     settings: Settings,
     import: Import,
     choose_files: Option<ChooseFiles>,
@@ -82,22 +93,28 @@ pub(crate) struct RestoredDownloads {
 }
 
 impl App {
-    fn new() -> (Self, Task<Message>) {
+    fn new(host: Host) -> (Self, Task<Message>) {
         // load config from disk, falling back to a default config if needed
         let data_dir = data_dir();
         let launch_dir = env::current_dir().unwrap_or_default();
         let (config, error_modal) = Config::new(&data_dir, &launch_dir);
-        let app = Self::from_config(config, &data_dir, error_modal);
-        let task = if app.settings.config.check_for_updates {
+        let app = Self::from_config(host, config, &data_dir, error_modal);
+        let update_check = if app.settings.config.check_for_updates {
             Self::check_for_updates(false)
         } else {
             Task::none()
         };
 
+        let task = Task::batch([app.match_system_bars(), update_check]);
         (app, task)
     }
 
-    fn from_config(mut config: Config, data_dir: &Path, mut error_modal: Option<String>) -> Self {
+    fn from_config(
+        host: Host,
+        mut config: Config,
+        data_dir: &Path,
+        mut error_modal: Option<String>,
+    ) -> Self {
         let persist_download_sessions = config.persist_download_sessions;
         // build the mega client, falling back to default config if needed
         let mega = loop {
@@ -146,6 +163,8 @@ impl App {
         }
 
         Self {
+            host,
+            insets: Padding::ZERO,
             settings: Settings::new(config),
             import: Import::new(),
             choose_files: None,
@@ -407,13 +426,27 @@ impl App {
             }
             Message::OpenUrl(url) => {
                 self.update_release = None;
-                if let Err(error) = open_url_in_browser(&url) {
-                    self.error_modal = Some(error);
+                if let Err(error) = (self.host.open_url)(&url) {
+                    self.error_modal = Some(format!("Failed to open release page: {error}"));
                 }
+                Task::none()
+            }
+            Message::InsetsChanged(insets) => {
+                let keyboard_opened = insets.bottom > self.insets.bottom;
+                self.insets = insets;
+                if keyboard_opened {
+                    (self.host.scroll_to_focused)().discard()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::Back => {
+                self.go_back();
                 Task::none()
             }
             Message::Settings(msg) => match self.settings.update(msg) {
                 SettingsAction::None => Task::none(),
+                SettingsAction::ThemeChanged => self.match_system_bars(),
                 SettingsAction::SaveConfig => {
                     if let Err(error) = self.settings.config.save(&self.config_file) {
                         self.error_modal = Some(format!("Failed to save configuration: {error}"));
@@ -507,39 +540,8 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        // build content
-        let content = match self.route {
-            Route::Home => container(
-                self.home
-                    .view(
-                        self.settings.config.layout,
-                        self.quota_notice(SystemTime::now()),
-                        self.unrestored_count(),
-                    )
-                    .map(Message::Home),
-            ),
-            Route::Import => container(self.import.view().map(Message::Import)),
-            Route::ChooseFiles => {
-                if let Some(choose_files) = &self.choose_files {
-                    container(choose_files.view().map(Message::ChooseFiles))
-                } else {
-                    container(text("No files loaded"))
-                }
-            }
-            Route::Settings => container(self.settings.view().map(Message::Settings)),
-        };
-
-        // nav + content = body
-        let body = container(
-            Row::new()
-                .push(
-                    nav_sidebar::nav_sidebar(&self.route, self.choose_files.is_none())
-                        .map(Message::Navigate),
-                )
-                .push(content.padding(10).width(Length::Fill)),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill);
+        let body =
+            container(responsive(|size| self.page(size.width < NARROW_WIDTH))).padding(self.insets);
 
         if let Some(release) = &self.update_release {
             modal::update_modal(
@@ -552,6 +554,50 @@ impl App {
             modal::error_modal(error_message, body.into()).map(|_| Message::CloseModal)
         } else {
             body.into()
+        }
+    }
+
+    /// The current page with the navigation beside it, or below it when `narrow`.
+    fn page(&self, narrow: bool) -> Element<'_, Message> {
+        let content = match self.route {
+            Route::Home => container(
+                self.home
+                    .view(
+                        self.settings.config.layout,
+                        self.quota_notice(SystemTime::now()),
+                        self.unrestored_count(),
+                        narrow,
+                    )
+                    .map(Message::Home),
+            ),
+            Route::Import => container(self.import.view().map(Message::Import)),
+            Route::ChooseFiles => {
+                if let Some(choose_files) = &self.choose_files {
+                    container(choose_files.view().map(Message::ChooseFiles))
+                } else {
+                    container(text("No files loaded"))
+                }
+            }
+            Route::Settings => container(self.settings.view(narrow).map(Message::Settings)),
+        };
+
+        let choose_files_disabled = self.choose_files.is_none();
+        let content = content.padding(10).width(Length::Fill);
+        if narrow {
+            Column::new()
+                .push(content.height(Length::Fill))
+                .push(
+                    navigation::bottom_bar(&self.route, choose_files_disabled)
+                        .map(Message::Navigate),
+                )
+                .into()
+        } else {
+            Row::new()
+                .push(
+                    navigation::sidebar(&self.route, choose_files_disabled).map(Message::Navigate),
+                )
+                .push(content)
+                .into()
         }
     }
 
@@ -568,9 +614,40 @@ impl App {
         // this is needed because changes to the active downloads don't trigger a refresh
         let refresh = every(Duration::from_secs(1)).map(|_| Message::Refresh);
         let close_requests = window::close_requests().map(|_| Message::CloseRequested);
+        let insets = (self.host.insets)().map(Message::InsetsChanged);
+        let back = if self.host.leave.is_some() {
+            keyboard::listen().filter_map(back_gesture)
+        } else {
+            Subscription::none()
+        };
 
         // run all subscriptions in parallel
-        Subscription::batch(vec![runner_subscription, refresh, close_requests])
+        Subscription::batch([runner_subscription, refresh, close_requests, insets, back])
+    }
+
+    /// Closes what is open on top, then returns to the first page, then leaves the app.
+    fn go_back(&mut self) {
+        if self.error_modal.is_some() || self.update_release.is_some() {
+            self.error_modal = None;
+            self.update_release = None;
+        } else if self.route != Route::Home {
+            self.route = Route::Home;
+        } else if let Some(leave) = self.host.leave {
+            leave();
+        }
+    }
+
+    fn match_system_bars(&self) -> Task<Message> {
+        let Some(set_dark) = self.host.set_system_bars_dark else {
+            return Task::none();
+        };
+        if let Some(theme) = self.theme() {
+            set_dark(theme.extended_palette().is_dark);
+            return Task::none();
+        }
+        system::theme()
+            .map(move |mode| set_dark(mode == Mode::Dark))
+            .discard()
     }
 
     fn update_home(&mut self, message: HomeMessage) -> Task<Message> {
@@ -824,6 +901,17 @@ impl App {
     }
 }
 
+/// Android reports its back gesture as a key.
+fn back_gesture(event: keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::KeyPressed {
+            key: Key::Named(Named::BrowserBack),
+            ..
+        } => Some(Message::Back),
+        _ => None,
+    }
+}
+
 /// Returns None when a download left nothing for the user to do.
 fn stop_reason(outcome: TransferOutcome) -> Option<StopReason> {
     match outcome {
@@ -967,42 +1055,9 @@ async fn restore_records(
     }
 }
 
-fn open_url_in_browser(url: &str) -> Result<(), String> {
-    let mut command = browser_command(url);
-    match command.status() {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!(
-            "Failed to open release page: browser exited with {status}"
-        )),
-        Err(error) => Err(format!("Failed to open release page: {error}")),
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn browser_command(url: &str) -> Command {
-    let mut command = Command::new("open");
-    command.arg(url);
-    command
-}
-
-#[cfg(target_os = "windows")]
-fn browser_command(url: &str) -> Command {
-    let mut command = Command::new("cmd");
-    command.args(["/C", "start", "", url]);
-    command
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn browser_command(url: &str) -> Command {
-    let mut command = Command::new("xdg-open");
-    command.arg(url);
-    command
-}
-
-/// builds the iced app
-pub(crate) fn build_app() -> iced::Application<impl iced::Program<Message = Message, Theme = Theme>>
-{
-    iced::application(App::new, App::update, App::view)
+/// Runs the GUI until its window is closed.
+pub fn run_gui(host: Host) -> iced::Result {
+    let mut app = iced::application(move || App::new(host), App::update, App::view)
         .title(App::title)
         .subscription(App::subscription)
         .theme(App::theme)
@@ -1010,7 +1065,11 @@ pub(crate) fn build_app() -> iced::Application<impl iced::Program<Message = Mess
         .window_size((700.0, 550.0))
         .font(CABIN_REGULAR)
         .font(INCONSOLATA_MEDIUM)
-        .default_font(Font::with_name("Cabin"))
+        .default_font(Font::with_name("Cabin"));
+    for font in (host.fonts)() {
+        app = app.font(font);
+    }
+    app.run()
 }
 
 #[cfg(test)]
