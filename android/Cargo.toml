@@ -1,0 +1,48 @@
+# A workspace of its own, so the forks below stay out of the desktop build.
+[workspace]
+
+[package]
+name = "giga_grabber_android"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+giga_grabber = { path = ".." }
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.15"
+# x11 satisfies iced's check for a display server. None of it is built for Android.
+iced = { version = "0.14", features = ["x11"] }
+iced_android = { git = "https://github.com/Santuzius/iced_android", tag = "v0.1.2" }
+# The version that rustls-platform-verifier uses
+jni = "0.22"
+log = "0.4"
+log-panics = "2"
+# Must resolve to the version that reqwest uses, because each version is initialized
+# on its own. 0.7.0 rejects valid certificates that name no OCSP server.
+rustls-platform-verifier = "0.7.1"
+
+# iced_android needs its own forks of iced and android-activity. Update all tags together.
+[patch.crates-io]
+android-activity = { git = "https://github.com/Santuzius/android-activity", tag = "iced_android-v0.1.2" }
+iced = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2" }
+iced_core = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2" }
+iced_debug = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2" }
+iced_futures = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2" }
+iced_graphics = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2" }
+iced_program = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2" }
+iced_renderer = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2" }
+iced_runtime = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2" }
+iced_tiny_skia = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2" }
+iced_wgpu = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2" }
+iced_widget = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2" }
+iced_winit = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

@@ -59,39 +59,79 @@ impl Density {
     }
 }
 
+/// One row with a column for each detail. When `narrow`, the details move to a
+/// second line under the name.
 pub(crate) fn download_item<'a>(
     download: &'a Download,
     index: usize,
     layout: &DownloadsLayout,
+    narrow: bool,
 ) -> Element<'a, Message> {
     let density = Density::of(layout);
-    let mut progress = download.progress();
-    if progress < 0.1 && progress > 0_f32 {
-        progress = 0.1;
-    }
+    // Long names end in an ellipsis instead of running under the progress bar.
+    let name = EllipsizedText::new(&download.node.name)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(Vertical::Center);
 
-    let id = download.node.handle.clone();
-
-    let mut row = Row::new()
+    let first_line = Row::new()
         .height(Length::Fixed(density.row_height))
         .width(Length::Fill)
         .align_y(Alignment::Center)
         .push(space::horizontal().width(Length::Fixed(7_f32)))
-        .push(
-            // Long names end in an ellipsis instead of running under the progress bar.
-            EllipsizedText::new(&download.node.name)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .align_y(Vertical::Center),
-        );
+        .push(name);
 
+    let row: Element<'a, Message> = if narrow {
+        let details = Row::new()
+            .width(Length::Fill)
+            .align_y(Alignment::Center)
+            .push(space::horizontal().width(Length::Fixed(7_f32)));
+        Column::new()
+            .push(push_controls(first_line, download, layout, &density))
+            .push(push_details(
+                details,
+                download,
+                layout,
+                &density,
+                Length::Fill,
+            ))
+            .into()
+    } else {
+        let row = push_details(
+            first_line,
+            download,
+            layout,
+            &density,
+            Length::Fixed(PROGRESS_COLUMN_WIDTH),
+        );
+        push_controls(row, download, layout, &density).into()
+    };
+
+    container(row)
+        .style(styles::container::download_style(index))
+        .into()
+}
+
+/// Adds the progress, size and speed that the layout shows.
+fn push_details<'a>(
+    mut row: Row<'a, Message>,
+    download: &Download,
+    layout: &DownloadsLayout,
+    density: &Density,
+    progress_width: Length,
+) -> Row<'a, Message> {
     if layout.show_progress_bars {
+        let mut progress = download.progress();
+        if progress < 0.1 && progress > 0_f32 {
+            progress = 0.1;
+        }
+
         row = row
             .push(space::horizontal().width(Length::Fixed(3_f32)))
             .push(
                 progress_bar(0_f32..=1_f32, progress)
                     .style(styles::progress_bar::custom_style)
-                    .length(Length::Fixed(PROGRESS_COLUMN_WIDTH))
+                    .length(progress_width)
                     .girth(Length::Fixed(density.progress_girth)),
             )
             .push(space::horizontal().width(Length::Fixed(10_f32)));
@@ -109,7 +149,7 @@ pub(crate) fn download_item<'a>(
                 )
                 .wrapping(Wrapping::None)
                 .width(Length::Fixed(SIZE_COLUMN_WIDTH))
-                .height(Length::Fill)
+                .height(Length::Fixed(density.row_height))
                 .align_y(Vertical::Center)
                 .font(MONOSPACE)
                 .size(density.size_text),
@@ -122,7 +162,7 @@ pub(crate) fn download_item<'a>(
             .push(
                 text(format!("{} MB/s", pad_f32(download.speed())).replace('0', "O"))
                     .width(Length::Fixed(SPEED_COLUMN_WIDTH))
-                    .height(Length::Fill)
+                    .height(Length::Fixed(density.row_height))
                     .align_y(Vertical::Center)
                     .font(MONOSPACE)
                     .size(density.speed_text),
@@ -130,7 +170,18 @@ pub(crate) fn download_item<'a>(
             .push(space::horizontal().width(Length::Fixed(5_f32)));
     }
 
+    row
+}
+
+/// Adds the cancel and pause buttons when the layout shows them.
+fn push_controls<'a>(
+    mut row: Row<'a, Message>,
+    download: &Download,
+    layout: &DownloadsLayout,
+    density: &Density,
+) -> Row<'a, Message> {
     if layout.show_download_controls {
+        let id = download.node.handle.clone();
         let (icon, message) = if download.is_paused() {
             (PLAY_ICON, Message::Resume(id.clone()))
         } else {
@@ -152,11 +203,7 @@ pub(crate) fn download_item<'a>(
             ));
     }
 
-    row = row.push(space::horizontal().width(Length::Fixed(7_f32)));
-
-    container(row)
-        .style(styles::container::download_style(index))
-        .into()
+    row.push(space::horizontal().width(Length::Fixed(7_f32)))
 }
 
 /// A download that ended without a usable file. The status and its actions are

@@ -1,6 +1,7 @@
 use crate::ProxyMode;
 use crate::app::MONOSPACE;
 use crate::app::components::metric_graph;
+use crate::app::file_picker;
 use crate::app::helpers::UrlStatus;
 use crate::app::screens::X_ICON;
 use crate::app::styles;
@@ -16,7 +17,6 @@ use iced::widget::{
     text_input,
 };
 use iced::{Alignment, Color, Element, Length, Theme};
-use native_dialog::FileDialogBuilder;
 use num_traits::cast::ToPrimitive;
 use std::borrow::Cow;
 use std::fs::File;
@@ -106,6 +106,7 @@ pub(crate) enum Action {
     RebuildRequired(Config),
     ShowError(String),
     CheckForUpdates,
+    ThemeChanged,
 }
 
 impl Settings {
@@ -208,11 +209,11 @@ impl Settings {
             Message::ResetConfig => {
                 self.config = Config::default();
                 self.rebuild_available = true;
-                Action::None
+                Action::ThemeChanged
             }
             Message::ThemeChanged(theme) => {
                 self.config.theme = theme;
-                Action::None
+                Action::ThemeChanged
             }
             Message::CheckForUpdatesChanged(check_for_updates) => {
                 self.config.check_for_updates = check_for_updates;
@@ -269,31 +270,21 @@ impl Settings {
                 self.rebuild_available = true;
                 Action::None
             }
-            Message::AddProxies => {
-                let chosen = FileDialogBuilder::default()
-                    .add_filter("Text File", ["txt"])
-                    .open_single_file()
-                    .show();
-                match chosen {
-                    Ok(None) => Action::None,
-                    Ok(Some(path)) => match File::open(path) {
-                        Ok(file) => self.add_proxies_from(file),
-                        Err(error) => Action::ShowError(format!("Failed to open file: {error}")),
-                    },
-                    Err(error) => {
-                        Action::ShowError(format!("Failed to open the file picker: {error}"))
-                    }
+            Message::AddProxies => match file_picker::pick_text_file() {
+                Ok(None) => Action::None,
+                Ok(Some(path)) => match File::open(path) {
+                    Ok(file) => self.add_proxies_from(file),
+                    Err(error) => Action::ShowError(format!("Failed to open file: {error}")),
+                },
+                Err(error) => Action::ShowError(format!("Failed to open the file picker: {error}")),
+            },
+            Message::ChooseDownloadDir => match file_picker::pick_folder() {
+                Ok(None) => Action::None,
+                Ok(Some(folder)) => self.use_download_dir(folder),
+                Err(error) => {
+                    Action::ShowError(format!("Failed to open the folder picker: {error}"))
                 }
-            }
-            Message::ChooseDownloadDir => {
-                match FileDialogBuilder::default().open_single_dir().show() {
-                    Ok(None) => Action::None,
-                    Ok(Some(folder)) => self.use_download_dir(folder),
-                    Err(error) => {
-                        Action::ShowError(format!("Failed to open the folder picker: {error}"))
-                    }
-                }
-            }
+            },
             Message::ResumeAfterLimitChanged(enabled) => {
                 self.config.resume_after_limit = enabled;
                 Action::None
@@ -356,12 +347,13 @@ impl Settings {
         ))
     }
 
-    pub(crate) fn view(&self) -> Element<'_, Message> {
+    /// Cards that sit side by side are stacked when the page is `narrow`.
+    pub(crate) fn view(&self, narrow: bool) -> Element<'_, Message> {
         let body = match self.section {
-            Section::Network => self.network_section(),
-            Section::General => self.general_section(),
-            Section::DownloadsPage => self.downloads_page_section(),
-            Section::Graphs => self.graphs_section(),
+            Section::Network => self.network_section(narrow),
+            Section::General => self.general_section(narrow),
+            Section::DownloadsPage => self.downloads_page_section(narrow),
+            Section::Graphs => self.graphs_section(narrow),
         };
 
         container(
@@ -369,7 +361,7 @@ impl Settings {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .spacing(10)
-                .push(self.section_tabs())
+                .push(self.section_tabs(narrow))
                 // Every section fits the default window; scrolling is only a
                 // fallback for small windows and long proxy lists.
                 .push(scrollable(body).width(Length::Fill).height(Length::Fill))
@@ -380,13 +372,17 @@ impl Settings {
         .into()
     }
 
-    fn section_tabs(&self) -> Element<'_, Message> {
+    fn section_tabs(&self, narrow: bool) -> Element<'_, Message> {
         let tabs = Section::ALL
             .into_iter()
             .fold(Row::new().spacing(4), |row, section| {
+                let label = match section {
+                    Section::DownloadsPage if narrow => "Downloads",
+                    _ => section.label(),
+                };
                 row.push(
                     button(
-                        text(section.label())
+                        text(label)
                             .size(15)
                             .width(Length::Fill)
                             .align_x(Horizontal::Center),
@@ -437,7 +433,7 @@ impl Settings {
         bar.into()
     }
 
-    fn network_section(&self) -> Element<'_, Message> {
+    fn network_section(&self, narrow: bool) -> Element<'_, Message> {
         let transfers = Column::new()
             .spacing(SETTING_SPACING)
             .push(self.settings_slider(
@@ -490,7 +486,7 @@ impl Settings {
             .spacing(SETTING_SPACING)
             .push(self.settings_picklist(
                 "Mode",
-                &ProxyMode::ALL[..],
+                proxy_modes(),
                 Some(self.config.proxy_mode),
                 Message::ProxyModeChanged,
             ))
@@ -498,17 +494,16 @@ impl Settings {
 
         Column::new()
             .spacing(CARD_SPACING)
-            .push(
-                Row::new()
-                    .spacing(CARD_SPACING)
-                    .push(card("Transfers", transfers))
-                    .push(card("Timeouts and retries", timing)),
-            )
+            .push(card_pair(
+                narrow,
+                card("Transfers", transfers),
+                card("Timeouts and retries", timing),
+            ))
             .push(card("Proxy", proxy))
             .into()
     }
 
-    fn general_section(&self) -> Element<'_, Message> {
+    fn general_section(&self, narrow: bool) -> Element<'_, Message> {
         let appearance = Column::new().spacing(SETTING_SPACING).push(
             Row::new()
                 .height(Length::Fixed(ROW_HEIGHT))
@@ -548,15 +543,14 @@ impl Settings {
             );
 
         let folder = self.config.download_dir();
-        let downloads = Column::new()
-            .spacing(SETTING_SPACING)
-            .push(
-                text(folder.display().to_string())
-                    .size(13)
-                    .wrapping(text::Wrapping::WordOrGlyph)
-                    .width(Length::Fill),
-            )
-            .push(
+        let mut downloads = Column::new().spacing(SETTING_SPACING).push(
+            text(folder.display().to_string())
+                .size(13)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .width(Length::Fill),
+        );
+        if file_picker::AVAILABLE {
+            downloads = downloads.push(
                 Row::new()
                     .spacing(8)
                     .push(
@@ -577,15 +571,15 @@ impl Settings {
                             ),
                     ),
             );
+        }
 
         Column::new()
             .spacing(CARD_SPACING)
-            .push(
-                Row::new()
-                    .spacing(CARD_SPACING)
-                    .push(card("Appearance", appearance))
-                    .push(card("On startup", startup)),
-            )
+            .push(card_pair(
+                narrow,
+                card("Appearance", appearance),
+                card("On startup", startup),
+            ))
             .push(card("Download folder for new downloads", downloads))
             .push(card(
                 "Bandwidth limit",
@@ -598,7 +592,7 @@ impl Settings {
             .into()
     }
 
-    fn downloads_page_section(&self) -> Element<'_, Message> {
+    fn downloads_page_section(&self, narrow: bool) -> Element<'_, Message> {
         let active_preset = self.config.layout.matching_preset();
         let presets = LayoutPreset::ALL.into_iter().fold(
             Row::new().spacing(6).width(Length::Fill),
@@ -640,16 +634,15 @@ impl Settings {
         Column::new()
             .spacing(CARD_SPACING)
             .push(card("Preset", presets))
-            .push(
-                Row::new()
-                    .spacing(CARD_SPACING)
-                    .push(card("Download rows", rows))
-                    .push(card("Page", page)),
-            )
+            .push(card_pair(
+                narrow,
+                card("Download rows", rows),
+                card("Page", page),
+            ))
             .into()
     }
 
-    fn graphs_section(&self) -> Element<'_, Message> {
+    fn graphs_section(&self, narrow: bool) -> Element<'_, Message> {
         let graphs = self.config.layout.graphs;
 
         let shown = self.layout_checkboxes(&[
@@ -695,18 +688,16 @@ impl Settings {
                 Message::GraphColorsChanged,
             ));
 
-        let mut column = Column::new().spacing(CARD_SPACING).push(
-            Row::new()
+        let mut column = Column::new().spacing(CARD_SPACING).push(card_pair(
+            narrow,
+            Column::new()
                 .spacing(CARD_SPACING)
-                .push(
-                    Column::new()
-                        .spacing(CARD_SPACING)
-                        .width(Length::FillPortion(1))
-                        .push(card("Graphs", shown))
-                        .push(card("Drawing", drawing)),
-                )
-                .push(card("Appearance", appearance)),
-        );
+                .width(Length::FillPortion(1))
+                .push(card("Graphs", shown))
+                .push(card("Drawing", drawing))
+                .into(),
+            card("Appearance", appearance),
+        ));
 
         if graphs.shows_any_metric() {
             column = column.push(
@@ -883,6 +874,27 @@ impl Settings {
     }
 }
 
+/// Two groups of settings side by side, or stacked when the page is `narrow`.
+fn card_pair<'a>(
+    narrow: bool,
+    first: Element<'a, Message>,
+    second: Element<'a, Message>,
+) -> Element<'a, Message> {
+    if narrow {
+        Column::new()
+            .spacing(CARD_SPACING)
+            .push(first)
+            .push(second)
+            .into()
+    } else {
+        Row::new()
+            .spacing(CARD_SPACING)
+            .push(first)
+            .push(second)
+            .into()
+    }
+}
+
 /// A titled group of related settings.
 fn card<'a>(title: &'a str, body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(
@@ -897,6 +909,15 @@ fn card<'a>(title: &'a str, body: impl Into<Element<'a, Message>>) -> Element<'a
     .padding([8, 12])
     .width(Length::FillPortion(1))
     .into()
+}
+
+/// A proxy list can only be filled from a file.
+fn proxy_modes() -> &'static [ProxyMode] {
+    if file_picker::AVAILABLE {
+        &ProxyMode::ALL
+    } else {
+        &[ProxyMode::None, ProxyMode::Single]
+    }
 }
 
 fn muted_text(theme: &Theme) -> text::Style {
