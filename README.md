@@ -119,6 +119,18 @@ cd android
 
 Use `-Pabis=x86_64` and the `x86_64-linux-android` target for an emulator.
 
+## iOS
+The iOS app is in development and has no releases yet. Downloads only run while the app is open. They are saved in the app's own folder, which the Files app shows under "On My iPhone".
+
+Building it needs a Mac with Xcode and Rust with the targets for the devices you build for.
+
+```shell
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+open ios/GigaGrabber.xcodeproj
+```
+
+Xcode also builds the Rust library. To run the app on a device, choose your team under Signing & Capabilities.
+
 ## Verify Release Provenance
 Release binaries include GitHub Actions build provenance. After downloading a release asset, verify it with the GitHub CLI:
 
