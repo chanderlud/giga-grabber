@@ -24,33 +24,33 @@ tokio = { version = "1", default-features = false, features = ["sync"] }
 
 # Branch ios of our fork, which adds iOS to the fork that the Android app uses. Update every rev together.
 [patch.crates-io]
-iced = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_core = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_debug = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_futures = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_graphics = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_program = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_renderer = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_runtime = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_tiny_skia = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_wgpu = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_widget = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_winit = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
+iced = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_core = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_debug = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_futures = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_graphics = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_program = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_renderer = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_runtime = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_tiny_skia = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_wgpu = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_widget = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_winit = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
 
 # The same for iced_android, which takes the fork from its repository.
 [patch."https://github.com/Santuzius/iced"]
-iced = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_core = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_debug = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_futures = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_graphics = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_program = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_renderer = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_runtime = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_tiny_skia = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_wgpu = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_widget = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
-iced_winit = { git = "https://github.com/chanderlud/iced", rev = "3e856f696fcefd9a1d831bda05ac2219f27c3e7b" }
+iced = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_core = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_debug = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_futures = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_graphics = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_program = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_renderer = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_runtime = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_tiny_skia = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_wgpu = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_widget = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
+iced_winit = { git = "https://github.com/chanderlud/iced", rev = "014e2efaeaecd38252103cba5a92a0e91163bef3" }
 
 [profile.release]
 opt-level = 3

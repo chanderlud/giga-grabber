@@ -7,9 +7,10 @@ use iced::advanced::input_method;
 use iced::futures::SinkExt;
 use iced::keyboard::key::{Code, Physical};
 use iced::keyboard::{self, Key, Location, Modifiers};
+use iced::theme::Mode;
 use iced::widget::ime_context;
 use iced::{Event, Padding, Point, Subscription, stream};
-use iced_winit::ios::send_event;
+use iced_winit::ios::{send_event, set_system_theme};
 use log::error;
 use std::ffi::{CStr, CString, OsStr, c_char};
 use std::os::unix::ffi::OsStrExt;
@@ -67,6 +68,12 @@ pub extern "C" fn insets_changed(top: f32, right: f32, bottom: f32, left: f32) {
         bottom,
         left,
     });
+}
+
+/// Called by System.m when the app starts and when the system switches between light and dark.
+#[unsafe(no_mangle)]
+pub extern "C" fn system_theme_changed(dark: bool) {
+    set_system_theme(if dark { Mode::Dark } else { Mode::Light });
 }
 
 /// Called by System.m to press a letter together with the shortcut key, such as c to copy.

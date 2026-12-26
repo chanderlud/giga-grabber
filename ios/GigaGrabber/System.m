@@ -15,6 +15,18 @@ static bool textIsSelected;
 @end
 
 @implementation SceneDelegate
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session options:(UISceneConnectionOptions *)options {
+    [self reportTheme:(UIWindowScene *)scene];
+}
+
+- (void)windowScene:(UIWindowScene *)scene didUpdateCoordinateSpace:(id<UICoordinateSpace>)previousSpace interfaceOrientation:(UIInterfaceOrientation)previousOrientation traitCollection:(UITraitCollection *)previousTraits {
+    [self reportTheme:scene];
+}
+
+// The scene keeps the theme of the system, while the window has the theme of the app.
+- (void)reportTheme:(UIWindowScene *)scene {
+    system_theme_changed(scene.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+}
 @end
 
 // Named in Info.plist. The commands of the text menu arrive here, because iced's view does not handle them.
@@ -102,10 +114,12 @@ bool system_open_url(const char *url) {
     return true;
 }
 
-// The status bar and the keyboard follow the style of the window.
+// The status bar and the keyboard follow the style of the window. Rust may call this on any thread.
 void system_set_dark(bool dark) {
-    interfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
-    appWindow.overrideUserInterfaceStyle = interfaceStyle;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        interfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
+        appWindow.overrideUserInterfaceStyle = interfaceStyle;
+    });
 }
 
 void system_show_text_menu(float x, float y, bool has_selection) {

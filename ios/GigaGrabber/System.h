@@ -3,6 +3,7 @@
 // Implemented in src/lib.rs
 void start_app(const char *data_folder, const char *download_folder);
 void insets_changed(float top, float right, float bottom, float left);
+void system_theme_changed(bool dark);
 void shortcut_pressed(char letter);
 void text_pasted(const char *text);
 
