@@ -1,0 +1,58 @@
+# A workspace of its own, so the fork below stays out of the desktop build.
+[workspace]
+exclude = ["iced"]
+
+[package]
+name = "giga_grabber_ios"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+giga_grabber = { path = ".." }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+# x11 satisfies iced's check for a display server. None of it is built for iOS.
+iced = { version = "0.14", features = ["x11"] }
+# Only for scroll_to_focused, which works on every system
+iced_android = { git = "https://github.com/Santuzius/iced_android", tag = "v0.1.2" }
+log = "0.4"
+tokio = { version = "1", default-features = false, features = ["sync"] }
+
+# The fork that the Android app uses, with iced.patch applied. fetch-iced.sh creates it.
+[patch.crates-io]
+iced = { path = "iced" }
+iced_core = { path = "iced/core" }
+iced_debug = { path = "iced/debug" }
+iced_futures = { path = "iced/futures" }
+iced_graphics = { path = "iced/graphics" }
+iced_program = { path = "iced/program" }
+iced_renderer = { path = "iced/renderer" }
+iced_runtime = { path = "iced/runtime" }
+iced_tiny_skia = { path = "iced/tiny_skia" }
+iced_wgpu = { path = "iced/wgpu" }
+iced_widget = { path = "iced/widget" }
+iced_winit = { path = "iced/winit" }
+
+# The same for iced_android, which takes the fork from its repository.
+[patch."https://github.com/Santuzius/iced"]
+iced = { path = "iced" }
+iced_core = { path = "iced/core" }
+iced_debug = { path = "iced/debug" }
+iced_futures = { path = "iced/futures" }
+iced_graphics = { path = "iced/graphics" }
+iced_program = { path = "iced/program" }
+iced_renderer = { path = "iced/renderer" }
+iced_runtime = { path = "iced/runtime" }
+iced_tiny_skia = { path = "iced/tiny_skia" }
+iced_wgpu = { path = "iced/wgpu" }
+iced_widget = { path = "iced/widget" }
+iced_winit = { path = "iced/winit" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
