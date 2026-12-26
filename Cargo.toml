@@ -30,7 +30,7 @@ tokio = { version = "1", default-features = false, features = ["sync", "fs", "io
 tokio-util = "0.7"
 url = { version = "2", features = ["serde"] }
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 native-dialog = { version = "0.9", optional = true }
 
 [features]

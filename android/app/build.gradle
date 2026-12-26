@@ -15,6 +15,9 @@ def crate = { name -> crates.find { it.name == name } }
 def appVersion = crate('giga_grabber').version
 def (major, minor, patch) = appVersion.tokenize('.')*.toInteger()
 
+// The release workflow sets this. Without it, release builds are not signed.
+def keystore = System.getenv('ANDROID_KEYSTORE')
+
 android {
     namespace 'com.cflmstudios.gigagrabber'
     compileSdk 36
@@ -27,6 +30,18 @@ android {
         targetSdk 36
         versionCode major * 10000 + minor * 100 + patch
         versionName appVersion
+    }
+
+    if (keystore) {
+        signingConfigs {
+            release {
+                storeFile file(keystore)
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias 'giga-grabber'
+                keyPassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+            }
+        }
+        buildTypes.release.signingConfig signingConfigs.release
     }
 
     // IcedActivity, compiled from wherever Cargo keeps the crate

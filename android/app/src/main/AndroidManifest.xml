@@ -2,6 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- TransferJob waits for a connection -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
+    <!-- For TransferService -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" android:maxSdkVersion="33" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" android:maxSdkVersion="33" />
 
     <!-- No backups, because saved downloads hold the keys of private links. -->
     <application
@@ -14,7 +21,7 @@
 
         <!-- The running app handles these changes. Restarting the activity would restart android_main. -->
         <activity
-            android:name="io.github.santuzius.icedandroid.IcedActivity"
+            android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation|uiMode|locale|layoutDirection|fontScale"
             android:exported="true"
             android:windowSoftInputMode="adjustResize|stateHidden">
@@ -27,6 +34,15 @@
                 android:name="android.app.lib_name"
                 android:value="giga_grabber_android" />
         </activity>
+
+        <service
+            android:name=".TransferJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service
+            android:name=".TransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>

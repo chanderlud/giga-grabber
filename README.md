@@ -8,7 +8,7 @@ A fast and stable [Mega](https://mega.nz) downloader using Reqwest for HTTP and 
 - In the event of a crash or other failure, partial downloads can be resumed with minimal data loss. With Restore downloads on, the app also brings back the download list.
 - End-to-end encryption for all downloads.
 - Download speeds can exceed 70MB/s on a single worker in ideal conditions.
-- Cross-platform support (Windows, macOS, and Linux).
+- Cross-platform support (Windows, macOS, Linux, and Android).
 - Simple CLI for downloading files & folders, one link at a time or from a list.
 - Links to a single file or folder inside a share download only that item.
 - Choose where files are saved, in the settings or with `--output`.
@@ -102,7 +102,11 @@ The settings, saved downloads and log are kept in one folder:
 Version 1.5.0 and earlier kept these files in the folder the app was started in. To bring them along, start the new version from that folder the first time. Your downloads then keep going to the same place as before.
 
 ## Android
-The Android app is in development and has no releases yet. For now, downloads only run reliably while the app is open, and they are saved in `Android/data/com.cflmstudios.gigagrabber/files/Download`, which a computer can reach over USB.
+The app needs Android 8 or later on a 64-bit device. Each release from 1.5.3 has an APK to install.
+
+Downloads continue in the background, with a notification that shows how much is left. If the app was swiped away and then loses its connection, open it again to continue.
+
+On Android 11 and later, downloads are saved in `Download/Giga Grabber`. You can choose another folder in the settings, as long as it is inside `Download` or `Documents`, where Android lets apps save files. Before Android 11 they are saved in `Android/data/com.cflmstudios.gigagrabber/files/Download`, which a computer can reach over USB.
 
 Building it needs the Android SDK with NDK 28.2.13676358, a JDK (17 or later), Rust with the targets for the devices you build for, and [cargo-ndk](https://github.com/bbqsrc/cargo-ndk). Set `ANDROID_HOME` to the SDK.
 

@@ -96,6 +96,14 @@ impl<D: DownloadDriver> TransferSession<D> {
         self.transfers.get(handle)
     }
 
+    /// Downloads that are running or waiting for a worker.
+    #[cfg(feature = "gui")]
+    pub(crate) fn unpaused_transfers(&self) -> impl Iterator<Item = &Download> {
+        self.transfers
+            .values()
+            .filter(|download| !download.is_paused())
+    }
+
     pub(crate) fn is_running(&self) -> bool {
         self.worker.is_some()
     }
