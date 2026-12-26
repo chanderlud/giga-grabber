@@ -102,7 +102,7 @@ The settings, saved downloads and log are kept in one folder:
 Version 1.5.0 and earlier kept these files in the folder the app was started in. To bring them along, start the new version from that folder the first time. Your downloads then keep going to the same place as before.
 
 ## Android
-The Android app is in development and has no releases yet. For now, downloads only run reliably while the app is open, and they are saved in `Android/data/dev.chanchan.gigagrabber/files/Download`, which a computer can reach over USB.
+The Android app is in development and has no releases yet. For now, downloads only run reliably while the app is open, and they are saved in `Android/data/com.cflmstudios.gigagrabber/files/Download`, which a computer can reach over USB.
 
 Building it needs the Android SDK with NDK 28.2.13676358, a JDK (17 or later), Rust with the targets for the devices you build for, and [cargo-ndk](https://github.com/bbqsrc/cargo-ndk). Set `ANDROID_HOME` to the SDK.
 

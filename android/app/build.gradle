@@ -16,13 +16,13 @@ def appVersion = crate('giga_grabber').version
 def (major, minor, patch) = appVersion.tokenize('.')*.toInteger()
 
 android {
-    namespace 'dev.chanchan.gigagrabber'
+    namespace 'com.cflmstudios.gigagrabber'
     compileSdk 36
     buildToolsVersion '36.0.0'
     ndkVersion '28.2.13676358'
 
     defaultConfig {
-        applicationId 'dev.chanchan.gigagrabber'
+        applicationId 'com.cflmstudios.gigagrabber'
         minSdk 26
         targetSdk 36
         versionCode major * 10000 + minor * 100 + patch
