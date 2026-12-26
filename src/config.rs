@@ -37,6 +37,13 @@ pub(crate) const CONFIG_FILE: &str = "config.json";
 /// directory the program was started in.
 pub(crate) const DEFAULT_DOWNLOAD_DIR: &str = "downloads";
 
+static FOLDERS: OnceLock<Folders> = OnceLock::new();
+
+struct Folders {
+    data: PathBuf,
+    downloads: PathBuf,
+}
+
 #[derive(Debug)]
 pub(crate) enum Error {
     Io(io::Error),
@@ -362,13 +369,6 @@ fn build_vanilla_theme() -> Theme {
         },
     )
 }
-
-struct Folders {
-    data: PathBuf,
-    downloads: PathBuf,
-}
-
-static FOLDERS: OnceLock<Folders> = OnceLock::new();
 
 /// Sets where the app keeps its own files and, by default, downloads. For systems
 /// that give each app its own storage. Call it before anything else in this crate.
