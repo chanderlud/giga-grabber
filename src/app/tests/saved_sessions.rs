@@ -8,8 +8,11 @@ use crate::app::{App, Message, restore_records};
 use crate::client::tests::file_node;
 use crate::config::Config;
 use crate::session::persistence::{self, DownloadSessionRecord, SESSION_FILE, StopReason};
-use crate::worker::tests::mega_server::{MegaServer, damaged, recording, recording_download};
+use crate::worker::tests::mega_server::{
+    MegaServer, damaged, encrypt_ctr_zero_key, recording, recording_download,
+};
 use crate::worker::tests::share_server::{ShareServer, link};
+use crate::worker::tests::system_downloads::{FakeSystem, wait_until};
 use crate::{Download, MegaFile};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -74,6 +77,64 @@ async fn unfinished_downloads_return_after_a_crash() {
     assert_eq!(restored.len(), 2);
     assert!(restored["intro"].is_paused());
     assert_eq!(restored["outro"].final_path(), music.join("Live/outro.txt"));
+    app.session.take().unwrap().abort_background();
+}
+
+#[tokio::test]
+async fn downloads_that_the_system_was_running_go_on_after_a_restart() {
+    let temp = tempfile::TempDir::new().expect("temp dir");
+    let server = ShareServer::start(&[
+        ("root", "outside", "Live", None),
+        ("intro", "root", "intro.txt", Some("opening words")),
+        ("outro", "root", "outro.txt", Some("closing words")),
+        ("encore", "root", "encore.txt", Some("one more song")),
+    ])
+    .await;
+    let start_app = || {
+        let (system, downloads) = FakeSystem::start(temp.path());
+        let (mut app, receiver) = test_app(Config::default(), temp.path());
+        app.host.system_downloads = Some(downloads);
+        app.mega = server.client().with_system_downloads(downloads);
+        (app, receiver, system, downloads)
+    };
+    let handles = ["intro", "outro", "encore"];
+    let records = handles.map(|handle| unfinished_record(handle, temp.path()));
+    persistence::store(&temp.path().join(SESSION_FILE), &records).expect("store session");
+    let (mut app, _receiver, system, downloads) = start_app();
+    downloads.restore([]);
+    system.hold([0]);
+    let sender = app.runner_sender.clone().unwrap();
+    send(&mut app, Message::RunnerReady(sender)).await;
+    for handle in ["intro", "encore"] {
+        assert!(app.home.active_downloads()[handle].is_paused());
+        let resume = HomeMessage::ResumeDownload(handle.to_string());
+        send(&mut app, Message::Home(resume)).await;
+    }
+    wait_until(|| system.running().len() == 2).await;
+    // The saved list does not have the encore, as if saving was turned off for it.
+    app.download_records.remove("encore");
+    send(&mut app, Message::Refresh).await;
+    let left_by_system: Vec<_> = system.running().into_iter().map(|name| (name, 6)).collect();
+    drop(app);
+
+    let (mut app, mut receiver, system, downloads) = start_app();
+    system.take_over(&left_by_system);
+    downloads.restore(left_by_system);
+    let sender = app.runner_sender.clone().unwrap();
+    send(&mut app, Message::RunnerReady(sender)).await;
+
+    assert!(!app.home.active_downloads()["intro"].is_paused());
+    assert!(app.home.active_downloads()["outro"].is_paused());
+    assert_eq!(system.running().len(), 1, "the encore was stopped");
+    let [intro] = system.running().try_into().expect("one download runs");
+    system.finish(&intro, &encrypt_ctr_zero_key(b"opening words"));
+    while app.home.active_downloads().contains_key("intro") {
+        let message = receiver.recv().await.expect("workers are running");
+        let _ = app.update(Message::RunnerBatch(vec![message]));
+    }
+    let saved = std::fs::read_to_string(temp.path().join("Live/intro.txt"));
+    assert_eq!(saved.expect("finished file"), "opening words");
+    assert!(!downloads.was_running("intro"));
     app.session.take().unwrap().abort_background();
 }
 

@@ -26,6 +26,7 @@ pub use app::{Host, Picked, run_gui};
 pub use config::set_folders;
 #[cfg(feature = "gui")]
 pub use iced::Result as GuiResult;
+pub use worker::client::system::{DownloadService, PartEnd, SystemDownloads};
 
 /// A log larger than this is set aside when the program starts.
 const MAX_LOG_SIZE: u64 = 5 * 1024 * 1024;

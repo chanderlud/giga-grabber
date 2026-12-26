@@ -31,8 +31,10 @@ use url::Url;
 
 mod checksum;
 mod public_link;
+pub(crate) mod system;
 use checksum::FileMac;
 pub(crate) use public_link::{LinkTarget, PublicLink};
+use system::SystemDownloads;
 
 /// MEGA API origin
 const DEFAULT_API_ORIGIN: &str = "https://g.api.mega.co.nz/";
@@ -82,6 +84,8 @@ pub(crate) struct MegaClient {
     http: reqwest::Client,
     origin: Url,
     id_counter: Arc<AtomicU64>,
+    /// Downloads files in place of `http` when present.
+    system_downloads: Option<&'static SystemDownloads>,
 }
 
 impl MegaClient {
@@ -90,7 +94,19 @@ impl MegaClient {
             http,
             origin,
             id_counter: Default::default(),
+            system_downloads: None,
         }
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn with_system_downloads(mut self, downloads: &'static SystemDownloads) -> Self {
+        self.system_downloads = Some(downloads);
+        self
+    }
+
+    /// Whether downloads wait for each other in the system and not in the app.
+    pub(crate) fn has_own_queue(&self) -> bool {
+        self.system_downloads.is_some()
     }
 
     fn next_request_id(&self) -> u64 {
@@ -117,7 +133,14 @@ impl MegaClient {
         dest_path: &Path,
     ) -> Result<bool> {
         loop {
-            let resumed = match self.transfer_file(download, dest_path).await? {
+            let end = match self.system_downloads {
+                Some(downloads) => {
+                    self.transfer_by_system(downloads, download, dest_path)
+                        .await?
+                }
+                None => self.transfer_file(download, dest_path).await?,
+            };
+            let resumed = match end {
                 TransferEnd::Paused => return Ok(false),
                 TransferEnd::Finished { resumed } => resumed,
             };
@@ -231,12 +254,7 @@ impl MegaClient {
 
         let mut stream = resp.bytes_stream();
 
-        // Build AES-CTR cipher
-        let mut iv_block = [0u8; 16];
-        if let Some(iv8) = download.node.aes_iv {
-            iv_block[..8].copy_from_slice(&iv8);
-        }
-        let mut ctr = Ctr128BE::<Aes128>::new((&download.node.aes_key).into(), (&iv_block).into());
+        let mut ctr = file_cipher(&download.node);
         ctr.seek(resume_from);
         let mut written_through = resume_from;
 
@@ -614,6 +632,15 @@ impl MegaClient {
 
         Ok(nodes_map)
     }
+}
+
+/// Decrypts the contents of a file, from its start until it is moved elsewhere.
+fn file_cipher(node: &Node) -> Ctr128BE<Aes128> {
+    let mut iv_block = [0u8; 16];
+    if let Some(iv8) = node.aes_iv {
+        iv_block[..8].copy_from_slice(&iv8);
+    }
+    Ctr128BE::<Aes128>::new((&node.aes_key).into(), (&iv_block).into())
 }
 
 /// Reads a finished file back from disk and compares it with its checksum.

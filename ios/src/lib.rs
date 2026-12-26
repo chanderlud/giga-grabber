@@ -18,6 +18,8 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 use tokio::sync::watch;
 
+mod downloads;
+
 static INSETS: LazyLock<watch::Sender<Padding>> =
     LazyLock::new(|| watch::Sender::new(Padding::ZERO));
 
@@ -36,8 +38,9 @@ unsafe extern "C" {
 pub unsafe extern "C" fn start_app(data_folder: *const c_char, download_folder: *const c_char) {
     // SAFETY: the caller passes valid C strings.
     let (data_folder, download_folder) = unsafe { (path(data_folder), path(download_folder)) };
-    giga_grabber::set_folders(data_folder, download_folder);
+    giga_grabber::set_folders(data_folder.clone(), download_folder);
     giga_grabber::start_logging();
+    let system_downloads = downloads::start_session(&data_folder);
     load_system_fonts();
     ime_context::set_menu_handler(|position: Point, has_selection| unsafe {
         system_show_text_menu(position.x, position.y, has_selection);
@@ -52,7 +55,8 @@ pub unsafe extern "C" fn start_app(data_folder: *const c_char, download_folder: 
         scroll_to_focused: iced_android::scroll_to_focused,
         set_system_bars_dark: Some(|dark| unsafe { system_set_dark(dark) }),
         leave: None,
-        report_transfers: None,
+        report_transfers: Some(downloads::report_transfers),
+        system_downloads: Some(system_downloads),
     };
     if let Err(error) = giga_grabber::run_gui(host) {
         error!("The app stopped: {error}");
@@ -109,9 +113,15 @@ pub extern "C" fn shortcut_pressed(letter: c_char) {
 /// The text must be a valid C string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn text_pasted(text: *const c_char) {
-    let text = unsafe { CStr::from_ptr(text) };
-    let text = text.to_string_lossy().into_owned();
+    let text = unsafe { crate::text(text) };
     send_event(Event::InputMethod(input_method::Event::Commit(text)));
+}
+
+/// # Safety
+/// The text must be a valid C string.
+unsafe fn text(text: *const c_char) -> String {
+    let text = unsafe { CStr::from_ptr(text) };
+    text.to_string_lossy().into_owned()
 }
 
 /// # Safety

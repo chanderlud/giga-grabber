@@ -34,6 +34,17 @@ static bool textIsSelected;
 @end
 
 @implementation Application
+- (instancetype)init {
+    self = [super init];
+    if (self != nil) {
+        // The application does not keep its delegate alive.
+        static AppDelegate *delegate;
+        delegate = [AppDelegate new];
+        self.delegate = delegate;
+    }
+    return self;
+}
+
 - (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
     if (action == @selector(cut:) || action == @selector(copy:)) {
         return textIsSelected;

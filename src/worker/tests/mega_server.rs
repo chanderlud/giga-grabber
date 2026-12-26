@@ -76,9 +76,10 @@ impl MegaServer {
 
         let index = self.file_requests.fetch_add(1, Ordering::SeqCst);
         let contents = &responses[index.min(responses.len() - 1)];
-        match request.number_after("range: bytes=") {
-            Some(start) if supports_ranges => {
-                respond(&mut stream, "206 Partial Content", &contents[start..]).await
+        match request.range() {
+            Some((start, last)) if supports_ranges => {
+                let end = last.map_or(contents.len(), |last| last + 1);
+                respond(&mut stream, "206 Partial Content", &contents[start..end]).await
             }
             _ => respond(&mut stream, "200 OK", contents).await,
         }
@@ -112,10 +113,21 @@ impl Request {
         self.head.starts_with("POST /cs")
     }
 
+    /// The first and, when it is given, the last byte of the requested range.
+    fn range(&self) -> Option<(usize, Option<usize>)> {
+        let range = self.value_after("range: bytes=")?;
+        let (start, last) = range.split_once('-')?;
+        Some((start.parse().ok()?, last.parse().ok()))
+    }
+
     fn number_after(&self, header: &str) -> Option<usize> {
+        self.value_after(header)?.parse().ok()
+    }
+
+    fn value_after(&self, header: &str) -> Option<String> {
         let head = self.head.to_ascii_lowercase();
         let value = head.lines().find_map(|line| line.strip_prefix(header))?;
-        value.trim().trim_end_matches('-').parse().ok()
+        Some(value.trim().to_string())
     }
 }
 
@@ -154,7 +166,7 @@ pub(crate) fn recording_download(folder: &Path, contents: &[u8]) -> Download {
     )
 }
 
-pub(super) fn encrypt_ctr_zero_key(payload: &[u8]) -> Vec<u8> {
+pub(crate) fn encrypt_ctr_zero_key(payload: &[u8]) -> Vec<u8> {
     let mut encrypted = payload.to_vec();
     let key = [0_u8; 16];
     let iv = [0_u8; 16];

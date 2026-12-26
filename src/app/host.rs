@@ -1,3 +1,6 @@
+use crate::config::Config;
+use crate::worker::client::{MegaClient, mega_builder};
+use crate::{ProxyMode, SystemDownloads};
 use iced::{Padding, Subscription, Task};
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -39,4 +42,23 @@ pub struct Host {
     /// whenever that changes, and None when no download runs. Systems that stop
     /// apps in the background use it to keep this one going.
     pub report_transfers: Option<fn(Option<&str>)>,
+    /// Runs downloads outside the app, for systems that suspend apps in the
+    /// background. None downloads everything in the app.
+    pub system_downloads: Option<&'static SystemDownloads>,
+}
+
+impl Host {
+    /// What runs the downloads outside the app. Proxies only work inside it.
+    pub(crate) fn system_downloads_for(&self, config: &Config) -> Option<&'static SystemDownloads> {
+        self.system_downloads
+            .filter(|_| config.proxy_mode == ProxyMode::None)
+    }
+
+    pub(crate) fn build_client(&self, config: &Config) -> anyhow::Result<MegaClient> {
+        let client = mega_builder(config)?;
+        Ok(match self.system_downloads_for(config) {
+            Some(downloads) => client.with_system_downloads(downloads),
+            None => client,
+        })
+    }
 }

@@ -120,7 +120,9 @@ cd android
 Use `-Pabis=x86_64` and the `x86_64-linux-android` target for an emulator.
 
 ## iOS
-The iOS app is in development and has no releases yet. Downloads only run while the app is open. They are saved in the app's own folder, which the Files app shows under "On My iPhone".
+The iOS app is in development and has no releases yet. Downloads are saved in the app's own folder, which the Files app shows under "On My iPhone".
+
+Downloads continue while you use other apps or the screen is locked. Closing the app in the app switcher stops them until you open it again. With a proxy, downloads only run while the app is open. Files are downloaded in parts, and pausing discards the unfinished ones.
 
 Building it needs a Mac with Xcode and Rust with the targets for the devices you build for.
 

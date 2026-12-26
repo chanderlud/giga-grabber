@@ -17,6 +17,7 @@ impl Default for Host {
             set_system_bars_dark: None,
             leave: None,
             report_transfers: None,
+            system_downloads: None,
         }
     }
 }
