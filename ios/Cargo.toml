@@ -19,6 +19,7 @@ giga_grabber = { path = ".." }
 iced = { version = "0.14", features = ["x11"] }
 # Only for scroll_to_focused, which works on every system
 iced_android = { git = "https://github.com/Santuzius/iced_android", tag = "v0.1.2" }
+iced_winit = "0.14"
 log = "0.4"
 tokio = { version = "1", default-features = false, features = ["sync"] }
 

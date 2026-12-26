@@ -2,8 +2,14 @@
 #![cfg(target_os = "ios")]
 
 use giga_grabber::Host;
+use iced::advanced::graphics::text::font_system;
+use iced::advanced::input_method;
 use iced::futures::SinkExt;
-use iced::{Padding, Subscription, stream};
+use iced::keyboard::key::{Code, Physical};
+use iced::keyboard::{self, Key, Location, Modifiers};
+use iced::widget::ime_context;
+use iced::{Event, Padding, Point, Subscription, stream};
+use iced_winit::ios::send_event;
 use log::error;
 use std::ffi::{CStr, CString, OsStr, c_char};
 use std::os::unix::ffi::OsStrExt;
@@ -18,6 +24,7 @@ static INSETS: LazyLock<watch::Sender<Padding>> =
 unsafe extern "C" {
     fn system_open_url(url: *const c_char) -> bool;
     fn system_set_dark(dark: bool);
+    fn system_show_text_menu(x: f32, y: f32, has_selection: bool);
 }
 
 /// Called by main.m with the folders of the app. Returns only when the app fails to start.
@@ -30,6 +37,10 @@ pub unsafe extern "C" fn start_app(data_folder: *const c_char, download_folder: 
     let (data_folder, download_folder) = unsafe { (path(data_folder), path(download_folder)) };
     giga_grabber::set_folders(data_folder, download_folder);
     giga_grabber::start_logging();
+    load_system_fonts();
+    ime_context::set_menu_handler(|position: Point, has_selection| unsafe {
+        system_show_text_menu(position.x, position.y, has_selection);
+    });
 
     let host = Host {
         open_url,
@@ -55,11 +66,57 @@ pub extern "C" fn insets_changed(top: f32, right: f32, bottom: f32, left: f32) {
     });
 }
 
+/// Called by System.m to press a letter together with the shortcut key, such as c to copy.
+#[unsafe(no_mangle)]
+pub extern "C" fn shortcut_pressed(letter: c_char) {
+    let (letter, code) = match letter as u8 {
+        b'x' => ("x", Code::KeyX),
+        b'c' => ("c", Code::KeyC),
+        _ => ("a", Code::KeyA),
+    };
+    let key = Key::Character(letter.into());
+    let modifiers = Modifiers::COMMAND;
+    for event in [
+        keyboard::Event::ModifiersChanged(modifiers),
+        keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Code(code),
+            location: Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        },
+        keyboard::Event::ModifiersChanged(Modifiers::empty()),
+    ] {
+        send_event(Event::Keyboard(event));
+    }
+}
+
+/// Called by System.m to insert text at the cursor.
+///
+/// # Safety
+/// The text must be a valid C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn text_pasted(text: *const c_char) {
+    let text = unsafe { CStr::from_ptr(text) };
+    let text = text.to_string_lossy().into_owned();
+    send_event(Event::InputMethod(input_method::Event::Commit(text)));
+}
+
 /// # Safety
 /// The path must be a valid C string.
 unsafe fn path(path: *const c_char) -> PathBuf {
     let path = unsafe { CStr::from_ptr(path) };
     PathBuf::from(OsStr::from_bytes(path.to_bytes()))
+}
+
+/// For text that the app's own fonts do not cover. iced looks for system fonts
+/// where Linux keeps them.
+fn load_system_fonts() {
+    if let Ok(mut fonts) = font_system().write() {
+        fonts.raw().db_mut().load_fonts_dir("/System/Library/Fonts");
+    }
 }
 
 fn open_url(url: &str) -> Result<(), String> {

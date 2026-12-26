@@ -110,12 +110,14 @@ index 823152b..2e745b0 100644
          {
 diff --git a/winit/src/ios.rs b/winit/src/ios.rs
 new file mode 100644
-index 0000000..e73008d
+index 0000000..542195c
 --- /dev/null
 +++ b/winit/src/ios.rs
-@@ -0,0 +1,55 @@
-+//! What winit 0.30 and window_clipboard lack on iOS.
+@@ -0,0 +1,71 @@
++//! What winit 0.30 and `window_clipboard` lack on iOS.
 +#![allow(unsafe_code)]
++
++use crate::core;
 +
 +use objc2::rc::Retained;
 +use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSString};
@@ -123,9 +125,23 @@ index 0000000..e73008d
 +use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 +use winit::window::Window;
 +
++use std::sync::Mutex;
++
++static EVENTS: Mutex<Vec<core::Event>> = Mutex::new(Vec::new());
++
++/// Delivers an event to every open window, as if winit had produced it. Call
++/// it on the main thread, where the event loop then runs before it waits again.
++pub fn send_event(event: core::Event) {
++    EVENTS.lock().expect("Lock iOS event queue").push(event);
++}
++
++pub(crate) fn drain_events() -> Vec<core::Event> {
++    std::mem::take(&mut *EVENTS.lock().expect("Lock iOS event queue"))
++}
++
 +/// Shows the window in the app's scene. Apps built with the iOS 27 SDK have to
 +/// use scenes, and winit creates windows without one.
-+pub fn attach_to_scene(window: &Window) {
++pub(crate) fn attach_to_scene(window: &Window) {
 +    let Ok(RawWindowHandle::UiKit(handle)) =
 +        window.window_handle().map(|handle| handle.as_raw())
 +    else {
@@ -154,7 +170,7 @@ index 0000000..e73008d
 +}
 +
 +/// Reads text from the clipboard.
-+pub fn read_clipboard() -> Option<String> {
++pub(crate) fn read_clipboard() -> Option<String> {
 +    // SAFETY: the general pasteboard always exists.
 +    let text: Option<Retained<NSString>> =
 +        unsafe { UIPasteboard::generalPasteboard().string() };
@@ -163,14 +179,14 @@ index 0000000..e73008d
 +}
 +
 +/// Replaces the clipboard with text.
-+pub fn write_clipboard(text: &str) {
++pub(crate) fn write_clipboard(text: &str) {
 +    let text = NSString::from_str(text);
 +
 +    // SAFETY: as above.
 +    unsafe { UIPasteboard::generalPasteboard().setString(Some(&text)) };
 +}
 diff --git a/winit/src/lib.rs b/winit/src/lib.rs
-index 0585da2..e6d3200 100644
+index 0585da2..ad1f88d 100644
 --- a/winit/src/lib.rs
 +++ b/winit/src/lib.rs
 @@ -33,6 +33,10 @@ pub mod conversion;
@@ -179,7 +195,7 @@ index 0585da2..e6d3200 100644
  
 +// iOS: what winit 0.30 lacks there.
 +#[cfg(target_os = "ios")]
-+mod ios;
++pub mod ios;
 +
  mod error;
  mod proxy;
@@ -276,7 +292,23 @@ index 0585da2..e6d3200 100644
      Resumed,
      #[cfg(target_os = "android")]
      Suspended,
-@@ -1460,7 +1476,7 @@ async fn run_instance<P>(
+@@ -800,6 +816,15 @@ async fn run_instance<P>(
+                 is_window_opening = false;
+             }
+             Event::EventLoopAwakened(event) => {
++                // iOS: pick up what the app queued since the last wake-up.
++                #[cfg(target_os = "ios")]
++                for event in ios::drain_events() {
++                    for (id, window) in window_manager.iter_mut() {
++                        events.push((id, event.clone()));
++                        window.raw.request_redraw();
++                    }
++                }
++
+                 // ANDROID: pick up what Java callbacks queued since the last wake-up.
+                 #[cfg(target_os = "android")]
+                 for injected in android::drain() {
+@@ -1460,7 +1485,7 @@ async fn run_instance<P>(
                      window.surface = None;
                  }
              }

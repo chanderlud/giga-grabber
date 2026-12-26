@@ -7,12 +7,44 @@ static UIUserInterfaceStyle interfaceStyle = UIUserInterfaceStyleUnspecified;
 static CGRect keyboardFrame;
 // The only window the app creates. The keyboard has windows of its own.
 static UIWindow *appWindow;
+static UIEditMenuInteraction *textMenu;
+static bool textIsSelected;
 
 // Named in Info.plist. iOS requires a scene, and iced puts its window into it.
+// The commands of the text menu arrive here, because iced's view does not handle them.
 @interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
 @end
 
 @implementation SceneDelegate
+- (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
+    if (action == @selector(cut:) || action == @selector(copy:)) {
+        return textIsSelected;
+    }
+    if (action == @selector(paste:)) {
+        return UIPasteboard.generalPasteboard.hasStrings;
+    }
+    return action == @selector(selectAll:) || [super canPerformAction:action withSender:sender];
+}
+
+- (void)cut:(id)sender {
+    shortcut_pressed('x');
+}
+
+- (void)copy:(id)sender {
+    shortcut_pressed('c');
+}
+
+// Reading the clipboard here needs no permission, because the user chose Paste.
+- (void)paste:(id)sender {
+    NSString *text = UIPasteboard.generalPasteboard.string;
+    if (text != nil) {
+        text_pasted(text.UTF8String);
+    }
+}
+
+- (void)selectAll:(id)sender {
+    shortcut_pressed('a');
+}
 @end
 
 static void reportInsets(void) {
@@ -46,6 +78,8 @@ void watch_insets(void) {
         view.userInteractionEnabled = NO;
         view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [appWindow addSubview:view];
+        textMenu = [[UIEditMenuInteraction alloc] initWithDelegate:nil];
+        [appWindow.rootViewController.view addInteraction:textMenu];
     }];
     [center addObserverForName:UIKeyboardWillChangeFrameNotification object:nil queue:nil usingBlock:^(NSNotification *notification) {
         keyboardFrame = [notification.userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
@@ -66,4 +100,10 @@ bool system_open_url(const char *url) {
 void system_set_dark(bool dark) {
     interfaceStyle = dark ? UIUserInterfaceStyleDark : UIUserInterfaceStyleLight;
     appWindow.overrideUserInterfaceStyle = interfaceStyle;
+}
+
+void system_show_text_menu(float x, float y, bool has_selection) {
+    textIsSelected = has_selection;
+    UIEditMenuConfiguration *configuration = [UIEditMenuConfiguration configurationWithIdentifier:nil sourcePoint:CGPointMake(x, y)];
+    [textMenu presentEditMenuWithConfiguration:configuration];
 }
