@@ -129,7 +129,7 @@ rustup target add aarch64-apple-ios aarch64-apple-ios-sim
 open ios/GigaGrabber.xcodeproj
 ```
 
-The project builds the Rust library with `ios/build-rust.sh`. The first build downloads the iced fork that the Android app uses to `ios/iced` and applies `ios/iced.patch` to it. To run the app on a device, choose your team under Signing & Capabilities.
+Xcode also builds the Rust library. To run the app on a device, choose your team under Signing & Capabilities.
 
 ## Verify Release Provenance
 Release binaries include GitHub Actions build provenance. After downloading a release asset, verify it with the GitHub CLI:

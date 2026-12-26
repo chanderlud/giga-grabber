@@ -4,8 +4,6 @@ set -eu
 cd "$(dirname "$0")"
 PATH="$HOME/.cargo/bin:$PATH"
 
-./fetch-iced.sh
-
 case "$PLATFORM_NAME" in
     iphonesimulator) target=aarch64-apple-ios-sim ;;
     iphoneos) target=aarch64-apple-ios ;;

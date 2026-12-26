@@ -11,11 +11,17 @@ static UIEditMenuInteraction *textMenu;
 static bool textIsSelected;
 
 // Named in Info.plist. iOS requires a scene, and iced puts its window into it.
-// The commands of the text menu arrive here, because iced's view does not handle them.
 @interface SceneDelegate : UIResponder <UIWindowSceneDelegate>
 @end
 
 @implementation SceneDelegate
+@end
+
+// Named in Info.plist. The commands of the text menu arrive here, because iced's view does not handle them.
+@interface Application : UIApplication
+@end
+
+@implementation Application
 - (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
     if (action == @selector(cut:) || action == @selector(copy:)) {
         return textIsSelected;
