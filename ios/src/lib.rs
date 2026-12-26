@@ -117,8 +117,20 @@ unsafe fn path(path: *const c_char) -> PathBuf {
 /// For text that the app's own fonts do not cover. iced looks for system fonts
 /// where Linux keeps them.
 fn load_system_fonts() {
-    if let Ok(mut fonts) = font_system().write() {
-        fonts.raw().db_mut().load_fonts_dir("/System/Library/Fonts");
+    let Ok(mut fonts) = font_system().write() else {
+        return;
+    };
+    let database = fonts.raw().db_mut();
+    database.load_fonts_dir("/System/Library/Fonts");
+
+    // This font has a box for every character, which would hide the fonts that can draw it.
+    let last_resort: Vec<_> = database
+        .faces()
+        .filter(|face| face.post_script_name.contains("LastResort"))
+        .map(|face| face.id)
+        .collect();
+    for id in last_resort {
+        database.remove_face(id);
     }
 }
 
