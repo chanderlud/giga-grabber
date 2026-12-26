@@ -1,0 +1,25 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+        // Android's certificate checks for rustls are only published here.
+        exclusiveContent {
+            forRepository {
+                maven {
+                    url = 'https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/android-release-support/maven/'
+                }
+            }
+            filter { includeGroup 'org.rustls' }
+        }
+    }
+}
+rootProject.name = 'giga-grabber'
+include ':app'
