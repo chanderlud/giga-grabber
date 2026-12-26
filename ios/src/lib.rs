@@ -44,11 +44,14 @@ pub unsafe extern "C" fn start_app(data_folder: *const c_char, download_folder: 
 
     let host = Host {
         open_url,
+        pick_folder: None,
+        pick_text_file: None,
         fonts: Vec::new,
         insets,
         scroll_to_focused: iced_android::scroll_to_focused,
         set_system_bars_dark: Some(|dark| unsafe { system_set_dark(dark) }),
         leave: None,
+        report_transfers: None,
     };
     if let Err(error) = giga_grabber::run_gui(host) {
         error!("The app stopped: {error}");
