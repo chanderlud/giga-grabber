@@ -179,16 +179,19 @@ impl Home {
         layout: DownloadsLayout,
         notice: Option<String>,
         unrestored: usize,
+        narrow: bool,
     ) -> Element<'_, Message> {
         let mut download_list = Column::new();
 
         for (index, (_id, download)) in self.active_downloads.iter().enumerate() {
             download_list = download_list.push(
-                download_item::download_item(download, index, &layout).map(|msg| match msg {
-                    download_item::Message::Pause(id) => Message::PauseDownload(id),
-                    download_item::Message::Resume(id) => Message::ResumeDownload(id),
-                    download_item::Message::Cancel(id) => Message::CancelDownload(id),
-                }),
+                download_item::download_item(download, index, &layout, narrow).map(
+                    |msg| match msg {
+                        download_item::Message::Pause(id) => Message::PauseDownload(id),
+                        download_item::Message::Resume(id) => Message::ResumeDownload(id),
+                        download_item::Message::Cancel(id) => Message::CancelDownload(id),
+                    },
+                ),
             );
         }
 

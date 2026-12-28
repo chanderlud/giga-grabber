@@ -1,0 +1,84 @@
+import groovy.json.JsonSlurper
+import javax.inject.Inject
+
+plugins {
+    id 'com.android.application'
+}
+
+// The Java halves of crates have to match the Rust versions in Cargo.lock.
+def crates = new JsonSlurper().parseText(providers.exec {
+    workingDir rootDir
+    commandLine 'cargo', 'metadata', '--format-version', '1', '--locked', '--filter-platform', 'aarch64-linux-android'
+}.standardOutput.asText.get()).packages
+def crate = { name -> crates.find { it.name == name } }
+
+def appVersion = crate('giga_grabber').version
+def (major, minor, patch) = appVersion.tokenize('.')*.toInteger()
+
+android {
+    namespace 'com.cflmstudios.gigagrabber'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    ndkVersion '28.2.13676358'
+
+    defaultConfig {
+        applicationId 'com.cflmstudios.gigagrabber'
+        minSdk 26
+        targetSdk 36
+        versionCode major * 10000 + minor * 100 + patch
+        versionName appVersion
+    }
+
+    // IcedActivity, compiled from wherever Cargo keeps the crate
+    sourceSets.main.java.srcDirs += new File(new File(crate('iced_android').manifest_path).parentFile, 'java')
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation "org.rustls:rustls-platform-verifier:${crate('rustls-platform-verifier-android').version}"
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.1.21'
+}
+
+abstract class CargoBuild extends DefaultTask {
+    @Input abstract ListProperty<String> getAbis()
+    @Input abstract Property<Integer> getMinSdk()
+    @Input abstract Property<Boolean> getRelease()
+    @Internal abstract DirectoryProperty getCargoProject()
+    @Internal abstract DirectoryProperty getNdk()
+    @OutputDirectory abstract DirectoryProperty getLibraries()
+    @Inject abstract ExecOperations getExec()
+
+    @TaskAction
+    void build() {
+        def command = ['cargo', 'ndk', '--platform', minSdk.get().toString(), '-o', libraries.get().asFile.path]
+        abis.get().each { command += ['-t', it] }
+        command += ['build', '--locked']
+        if (release.get()) command += '--release'
+        exec.exec {
+            workingDir cargoProject.get().asFile
+            environment 'ANDROID_NDK_HOME', ndk.get().asFile.path
+            commandLine command
+        }
+    }
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def cargoBuild = tasks.register("cargoBuild${variant.name.capitalize()}", CargoBuild) {
+            // For example -Pabis=x86_64 for an emulator. The android-activity fork
+            // does not compile for armeabi-v7a.
+            abis = (findProperty('abis') ?: 'arm64-v8a,x86_64').tokenize(',')
+            minSdk = variant.minSdk.apiLevel
+            release = variant.buildType == 'release'
+            cargoProject = rootDir
+            ndk = sdkComponents.ndkDirectory
+            // Cargo knows better than Gradle what has changed.
+            outputs.upToDateWhen { false }
+        }
+        variant.sources.jniLibs.addGeneratedSourceDirectory(cargoBuild, { it.libraries })
+    }
+}

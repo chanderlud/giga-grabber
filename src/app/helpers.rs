@@ -6,7 +6,7 @@ use futures::{SinkExt, Stream};
 use iced::widget::svg::Status;
 use iced::widget::svg::Style;
 use iced::widget::{button, svg};
-use iced::{Element, Length, Theme, stream};
+use iced::{Element, Length, Padding, Theme, stream};
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::mpsc::{Sender, channel};
@@ -43,6 +43,10 @@ pub(crate) enum Message {
         result: Result<UpdateStatus, UpdateCheckError>,
     },
     OpenUrl(String),
+    /// system bars or the on-screen keyboard cover a different part of the app
+    InsetsChanged(Padding),
+    /// the user made the system's back gesture
+    Back,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -21,7 +21,6 @@ indicatif = "0.18"
 kanal = "0.1"
 log = "0.4"
 log-panics = "2"
-native-dialog = { version = "0.9", optional = true }
 num-traits = "0.2"
 reqwest = { version = "0.13", default-features = false, features = ["socks", "json", "stream", "rustls"] }
 serde = { version = "1", features = ["derive"] }
@@ -30,6 +29,9 @@ simple-logging = "2"
 tokio = { version = "1", default-features = false, features = ["sync", "fs", "io-util", "macros", "rt-multi-thread", "time"] }
 tokio-util = "0.7"
 url = { version = "2", features = ["serde"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+native-dialog = { version = "0.9", optional = true }
 
 [features]
 default = ["gui"]
