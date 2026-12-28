@@ -1,8 +1,8 @@
 use crate::ProxyMode;
 use crate::app::MONOSPACE;
 use crate::app::components::metric_graph;
-use crate::app::file_picker;
 use crate::app::helpers::UrlStatus;
+use crate::app::host::{Host, Picked};
 use crate::app::screens::X_ICON;
 use crate::app::styles;
 use crate::config::proxies::{parse_proxy, read_proxies};
@@ -19,7 +19,6 @@ use iced::widget::{
 use iced::{Alignment, Color, Element, Length, Theme};
 use num_traits::cast::ToPrimitive;
 use std::borrow::Cow;
-use std::fs::File;
 use std::io::Read;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -82,7 +81,9 @@ pub(crate) enum Message {
     ProxyModeChanged(ProxyMode),
     ProxyUrlChanged(String),
     AddProxies,
+    ProxyListPicked(Picked<Vec<u8>>),
     ChooseDownloadDir,
+    FolderPicked(Picked<PathBuf>),
     ResetDownloadDir,
     RemoveProxy(usize),
     RebuildMega,
@@ -107,6 +108,8 @@ pub(crate) enum Action {
     ShowError(String),
     CheckForUpdates,
     ThemeChanged,
+    PickFolder,
+    PickProxyList,
 }
 
 impl Settings {
@@ -270,20 +273,17 @@ impl Settings {
                 self.rebuild_available = true;
                 Action::None
             }
-            Message::AddProxies => match file_picker::pick_text_file() {
+            Message::AddProxies => Action::PickProxyList,
+            Message::ProxyListPicked(picked) => match picked {
                 Ok(None) => Action::None,
-                Ok(Some(path)) => match File::open(path) {
-                    Ok(file) => self.add_proxies_from(file),
-                    Err(error) => Action::ShowError(format!("Failed to open file: {error}")),
-                },
-                Err(error) => Action::ShowError(format!("Failed to open the file picker: {error}")),
+                Ok(Some(list)) => self.add_proxies_from(list.as_slice()),
+                Err(error) => Action::ShowError(error),
             },
-            Message::ChooseDownloadDir => match file_picker::pick_folder() {
+            Message::ChooseDownloadDir => Action::PickFolder,
+            Message::FolderPicked(picked) => match picked {
                 Ok(None) => Action::None,
                 Ok(Some(folder)) => self.use_download_dir(folder),
-                Err(error) => {
-                    Action::ShowError(format!("Failed to open the folder picker: {error}"))
-                }
+                Err(error) => Action::ShowError(error),
             },
             Message::ResumeAfterLimitChanged(enabled) => {
                 self.config.resume_after_limit = enabled;
@@ -347,11 +347,12 @@ impl Settings {
         ))
     }
 
-    /// Cards that sit side by side are stacked when the page is `narrow`.
-    pub(crate) fn view(&self, narrow: bool) -> Element<'_, Message> {
+    /// Leaves out what `host` cannot do. Cards that sit side by side are stacked
+    /// when the page is `narrow`.
+    pub(crate) fn view(&self, host: &Host, narrow: bool) -> Element<'_, Message> {
         let body = match self.section {
-            Section::Network => self.network_section(narrow),
-            Section::General => self.general_section(narrow),
+            Section::Network => self.network_section(host, narrow),
+            Section::General => self.general_section(host, narrow),
             Section::DownloadsPage => self.downloads_page_section(narrow),
             Section::Graphs => self.graphs_section(narrow),
         };
@@ -433,7 +434,7 @@ impl Settings {
         bar.into()
     }
 
-    fn network_section(&self, narrow: bool) -> Element<'_, Message> {
+    fn network_section(&self, host: &Host, narrow: bool) -> Element<'_, Message> {
         let transfers = Column::new()
             .spacing(SETTING_SPACING)
             .push(self.settings_slider(
@@ -486,7 +487,7 @@ impl Settings {
             .spacing(SETTING_SPACING)
             .push(self.settings_picklist(
                 "Mode",
-                proxy_modes(),
+                proxy_modes(host),
                 Some(self.config.proxy_mode),
                 Message::ProxyModeChanged,
             ))
@@ -503,7 +504,7 @@ impl Settings {
             .into()
     }
 
-    fn general_section(&self, narrow: bool) -> Element<'_, Message> {
+    fn general_section(&self, host: &Host, narrow: bool) -> Element<'_, Message> {
         let appearance = Column::new().spacing(SETTING_SPACING).push(
             Row::new()
                 .height(Length::Fixed(ROW_HEIGHT))
@@ -549,7 +550,7 @@ impl Settings {
                 .wrapping(text::Wrapping::WordOrGlyph)
                 .width(Length::Fill),
         );
-        if file_picker::AVAILABLE {
+        if host.pick_folder.is_some() {
             downloads = downloads.push(
                 Row::new()
                     .spacing(8)
@@ -912,8 +913,8 @@ fn card<'a>(title: &'a str, body: impl Into<Element<'a, Message>>) -> Element<'a
 }
 
 /// A proxy list can only be filled from a file.
-fn proxy_modes() -> &'static [ProxyMode] {
-    if file_picker::AVAILABLE {
+fn proxy_modes(host: &Host) -> &'static [ProxyMode] {
+    if host.pick_text_file.is_some() {
         &ProxyMode::ALL
     } else {
         &[ProxyMode::None, ProxyMode::Single]

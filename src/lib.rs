@@ -22,7 +22,7 @@ mod session;
 mod worker;
 
 #[cfg(feature = "gui")]
-pub use app::{Host, run_gui};
+pub use app::{Host, Picked, run_gui};
 pub use config::set_folders;
 #[cfg(feature = "gui")]
 pub use iced::Result as GuiResult;

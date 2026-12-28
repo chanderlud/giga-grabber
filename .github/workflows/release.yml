@@ -147,9 +147,64 @@ jobs:
           name: giga-grabber-${{ steps.vars.outputs.version }}-macos-standalone-aarch64
           path: target/release/giga-grabber-${{ steps.vars.outputs.version }}-macos-standalone-aarch64
 
+  android:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      # The version in android/app/build.gradle
+      - name: Install Android NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358"
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      # Every update has to be signed with the same key as the installed app.
+      - name: Build signed APK
+        id: apk
+        env:
+          ANDROID_KEYSTORE: ${{ runner.temp }}/release.p12
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ANDROID_KEYSTORE"
+          ./gradlew assembleRelease
+          rm "$ANDROID_KEYSTORE"
+          APK="giga-grabber-${GITHUB_REF_NAME#v}-android.apk"
+          mv app/build/outputs/apk/release/app-release.apk "$APK"
+          echo "name=$APK" >> "$GITHUB_OUTPUT"
+
+      - name: Attest APK
+        uses: actions/attest@v4
+        with:
+          subject-path: android/${{ steps.apk.outputs.name }}
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.apk.outputs.name }}
+          path: android/${{ steps.apk.outputs.name }}
+
   release:
     name: Create GitHub Release
-    needs: build
+    needs: [build, android]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     steps:

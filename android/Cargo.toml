@@ -41,6 +41,9 @@ iced_tiny_skia = { git = "https://github.com/Santuzius/iced", tag = "iced_androi
 iced_wgpu = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2" }
 iced_widget = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2" }
 iced_winit = { git = "https://github.com/Santuzius/iced", tag = "iced_android-v0.1.2" }
+# 0.30.13 with one change. An app in the background still handles its own messages,
+# which downloads need to finish there.
+winit = { git = "https://github.com/chanderlud/winit", rev = "c77b4f973c3c122d6be1df415db3bc140b669db9" }
 
 [profile.release]
 opt-level = 3

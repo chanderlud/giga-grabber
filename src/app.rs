@@ -10,7 +10,7 @@ use crate::session::persistence::{self, DownloadSessionRecord, SESSION_FILE, Sto
 use crate::worker::client::mega_builder;
 use crate::{
     Download, MegaFile, NodeKind, RunnerMessage, SessionEvent, TransferOutcome, TransferSession,
-    format_wait,
+    format_size, format_wait,
 };
 use iced::font::{Family, Weight};
 use iced::keyboard::{self, Key, key::Named};
@@ -22,12 +22,12 @@ use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc::Sender as TokioSender;
 use tokio::task::spawn_blocking;
 
 mod components;
-mod file_picker;
 mod helpers;
 mod host;
 mod metrics;
@@ -35,7 +35,7 @@ mod screens;
 mod styles;
 mod update_check;
 
-pub use host::Host;
+pub use host::{Host, Picked};
 
 /// Below this width the pages use one column and the navigation moves to the bottom.
 const NARROW_WIDTH: f32 = 500.0;
@@ -50,6 +50,8 @@ pub(crate) const MONOSPACE: Font = Font {
 
 pub(crate) struct App {
     host: Host,
+    /// The last report to the system about running downloads.
+    reported_transfers: Option<String>,
     /// Space covered by system bars and the on-screen keyboard.
     insets: Padding,
     settings: Settings,
@@ -164,6 +166,7 @@ impl App {
 
         Self {
             host,
+            reported_transfers: None,
             insets: Padding::ZERO,
             settings: Settings::new(config),
             import: Import::new(),
@@ -225,6 +228,12 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        self.report_transfers();
+        task
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Refresh => {
                 if self.home.has_active_downloads() {
@@ -447,6 +456,17 @@ impl App {
             Message::Settings(msg) => match self.settings.update(msg) {
                 SettingsAction::None => Task::none(),
                 SettingsAction::ThemeChanged => self.match_system_bars(),
+                SettingsAction::PickFolder => {
+                    let picked = self.host.pick_folder.map_or_else(Task::none, |pick| pick());
+                    picked.map(|folder| Message::Settings(SettingsMessage::FolderPicked(folder)))
+                }
+                SettingsAction::PickProxyList => {
+                    let picked = self
+                        .host
+                        .pick_text_file
+                        .map_or_else(Task::none, |pick| pick());
+                    picked.map(|list| Message::Settings(SettingsMessage::ProxyListPicked(list)))
+                }
                 SettingsAction::SaveConfig => {
                     if let Err(error) = self.settings.config.save(&self.config_file) {
                         self.error_modal = Some(format!("Failed to save configuration: {error}"));
@@ -578,7 +598,11 @@ impl App {
                     container(text("No files loaded"))
                 }
             }
-            Route::Settings => container(self.settings.view(narrow).map(Message::Settings)),
+            Route::Settings => container(
+                self.settings
+                    .view(&self.host, narrow)
+                    .map(Message::Settings),
+            ),
         };
 
         let choose_files_disabled = self.choose_files.is_none();
@@ -634,6 +658,35 @@ impl App {
             self.route = Route::Home;
         } else if let Some(leave) = self.host.leave {
             leave();
+        }
+    }
+
+    /// Tells the system about running downloads when the last report is out of date.
+    fn report_transfers(&mut self) {
+        let Some(report) = self.host.report_transfers else {
+            return;
+        };
+        let transfers = self.describe_transfers();
+        if transfers != self.reported_transfers {
+            report(transfers.as_deref());
+            self.reported_transfers = transfers;
+        }
+    }
+
+    /// Returns None when every download is paused or done.
+    fn describe_transfers(&self) -> Option<String> {
+        let mut count = 0;
+        let mut remaining = 0;
+        for download in self.session.as_ref()?.unpaused_transfers() {
+            let downloaded = download.downloaded.load(Ordering::Relaxed) as u64;
+            count += 1;
+            remaining += download.node.size.saturating_sub(downloaded);
+        }
+        let left = format_size(remaining);
+        match count {
+            0 => None,
+            1 => Some(format!("1 download, {left} left")),
+            _ => Some(format!("{count} downloads, {left} left")),
         }
     }
 
