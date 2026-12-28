@@ -66,6 +66,8 @@ fn android_main(app: AndroidApp) {
         set_system_bars_dark: Some(iced_android::set_system_bars_dark),
         leave: Some(iced_android::move_to_background),
         report_transfers: Some(report_transfers),
+        // The app itself keeps running here.
+        system_downloads: None,
     };
     if let Err(error) = giga_grabber::run_gui(host) {
         error!("The app stopped: {error}");

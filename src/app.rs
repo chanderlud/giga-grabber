@@ -7,7 +7,6 @@ use crate::app::update_check::{ReleaseInfo, UpdateCheckError, UpdateStatus};
 use crate::client::{MegaClient, Node, PublicLink};
 use crate::config::{CONFIG_FILE, Config, DEFAULT_DOWNLOAD_DIR, data_dir};
 use crate::session::persistence::{self, DownloadSessionRecord, SESSION_FILE, StopReason};
-use crate::worker::client::mega_builder;
 use crate::{
     Download, MegaFile, NodeKind, RunnerMessage, SessionEvent, TransferOutcome, TransferSession,
     format_size, format_wait,
@@ -120,7 +119,7 @@ impl App {
         let persist_download_sessions = config.persist_download_sessions;
         // build the mega client, falling back to default config if needed
         let mega = loop {
-            if let Ok(client) = mega_builder(&config) {
+            if let Ok(client) = host.build_client(&config) {
                 break client;
             } else {
                 error_modal =
@@ -328,10 +327,13 @@ impl App {
                     session.set_runner_sender(sender.clone());
                 }
                 self.runner_sender = Some(sender);
-                if self.restore_started || self.unrestored.is_empty() {
+                if self.restore_started {
                     return Task::none();
                 }
                 self.restore_started = true;
+                if self.unrestored.is_empty() {
+                    return self.discard_unknown_downloads();
+                }
                 let records = self.unrestored.values().cloned().collect();
                 Task::perform(
                     restore_records(self.mega.clone(), records),
@@ -360,6 +362,7 @@ impl App {
                     self.home.add_error(restored.errors.join("\n"));
                 }
                 if !restored.downloads.is_empty() {
+                    self.resume_running_downloads(&restored.downloads);
                     match self.queue_downloads(restored.downloads) {
                         Ok(accepted) => {
                             for download in accepted {
@@ -376,7 +379,7 @@ impl App {
                 }
                 self.unrestored = records_by_handle(restored.retained_records);
                 self.unsaved_changes = true;
-                Task::none()
+                self.discard_unknown_downloads()
             }
             Message::CloseRequested => {
                 if self.close_pending {
@@ -486,7 +489,7 @@ impl App {
                     self.save_session()
                 }
                 SettingsAction::CheckForUpdates => Self::check_for_updates(true),
-                SettingsAction::RebuildRequired(config) => match mega_builder(&config) {
+                SettingsAction::RebuildRequired(config) => match self.host.build_client(&config) {
                     Ok(mega) => {
                         if let Some(session) = &mut self.session
                             && let Err(error) = session.update_config(mega.clone(), config.clone())
@@ -712,7 +715,7 @@ impl App {
                 }
                 self.session = None;
                 self.keep_stopped_records();
-                Task::none()
+                self.discard_unknown_downloads()
             }
             HomeAction::Retry(stopped) => {
                 let retries = stopped
@@ -772,6 +775,27 @@ impl App {
         }
     }
 
+    /// Lets downloads go on that the system was running when the app stopped.
+    fn resume_running_downloads(&self, restored: &[QueuedDownload]) {
+        let Some(downloads) = self.host.system_downloads else {
+            return;
+        };
+        for queued in restored {
+            if downloads.was_running(&queued.download.node.handle) {
+                queued.download.resume();
+            }
+        }
+    }
+
+    /// Stops what the system still downloads for files that are not listed anymore.
+    fn discard_unknown_downloads(&self) -> Task<Message> {
+        let Some(downloads) = self.host.system_downloads else {
+            return Task::none();
+        };
+        let listed = self.download_records.keys().chain(self.unrestored.keys());
+        Task::future(downloads.discard_except(listed.cloned().collect())).discard()
+    }
+
     /// Tells the user why downloads are waiting and what happens next.
     fn quota_notice(&self, now: SystemTime) -> Option<String> {
         let (resume_at, count) = self.session.as_ref()?.quota_wait()?;
@@ -811,6 +835,12 @@ impl App {
                     SessionEvent::TransferTerminal(download, outcome) => {
                         let handle = &download.node.handle;
                         self.home.remove_active_download(handle);
+                        // A retry can use the finished parts of a failed download.
+                        if let Some(downloads) = self.host.system_downloads
+                            && !matches!(outcome, TransferOutcome::Failed(_))
+                        {
+                            downloads.discard(handle);
+                        }
                         let record = self.download_records.remove(handle);
                         self.unsaved_changes = true;
                         if let (Some(record), Some(reason)) = (record, stop_reason(outcome)) {

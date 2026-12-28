@@ -11,7 +11,10 @@ A durable snapshot of unfinished GUI transfers containing the source identity an
 One persisted transfer identity within a Download Session; newly created records require queue acceptance, completed and cancelled transfers remove their records, and stopped downloads keep theirs with the reason, while a failed source refetch retains a record until a later restore succeeds or the user removes it from the Home screen.
 
 ### Restored Download
-A reconstructed unfinished transfer that begins paused and obtains resumable progress from its partial output, requiring an explicit resume before transfer work continues.
+A reconstructed unfinished transfer that begins paused and obtains resumable progress from its partial output, requiring an explicit resume before transfer work continues. A System Download that was running when the app stopped continues without one.
+
+### System Download
+A transfer that the operating system runs for the app in parts, so it goes on while the app is suspended. Only iOS uses them. The app decrypts finished parts into the partial output, in order, whenever it runs.
 
 ### Bulk Transfer Control
 The Home-screen action that pauses or resumes every visible transfer, derived from their current pause states rather than separately cached UI state.

@@ -337,6 +337,12 @@ pub(crate) trait DownloadDriver: Send + Sync + Clone + 'static {
         download: &Download,
         dest_path: &Path,
     ) -> impl Future<Output = anyhow::Result<bool>> + Send;
+
+    /// Whether the driver queues downloads itself. It then gets all of them at once, and the
+    /// limits of the config do not apply.
+    fn has_own_queue(&self) -> bool {
+        false
+    }
 }
 
 impl DownloadDriver for MegaClient {
@@ -346,6 +352,10 @@ impl DownloadDriver for MegaClient {
         dest_path: &Path,
     ) -> impl Future<Output = anyhow::Result<bool>> + Send {
         MegaClient::download_file(self, download, dest_path)
+    }
+
+    fn has_own_queue(&self) -> bool {
+        MegaClient::has_own_queue(self)
     }
 }
 
@@ -471,10 +481,13 @@ async fn worker<D: DownloadDriver>(
                 }
 
                 if download.mark_paused_if_requested() {
+                    // Without a worker for each download, this one has to look at others.
+                    let has_own_worker = pool.has_own_queue();
                     select! {
                         _ = cancellation_token.cancelled() => break,
                         _ = download.stop.cancelled() => (),
-                        _ = sleep(Duration::from_millis(10)) => (),
+                        _ = wait_while_paused(&download), if has_own_worker => (),
+                        _ = sleep(Duration::from_millis(10)), if !has_own_worker => (),
                     }
                     download_sender.send(download).await?;
                     continue;

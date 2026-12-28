@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::worker::DownloadDriver;
 use std::sync::Arc;
 use tokio::sync::{Mutex, watch};
 
@@ -16,7 +17,7 @@ struct PoolState<D> {
     weight_in_use: usize,
 }
 
-impl<D: Clone> WorkerPool<D> {
+impl<D: DownloadDriver> WorkerPool<D> {
     pub(crate) fn new(client: D, config: Arc<Config>) -> Arc<Self> {
         Arc::new(Self {
             state: watch::channel(PoolState {
@@ -32,6 +33,10 @@ impl<D: Clone> WorkerPool<D> {
 
     pub(crate) fn config(&self) -> Arc<Config> {
         self.state.borrow().config.clone()
+    }
+
+    pub(crate) fn has_own_queue(&self) -> bool {
+        self.state.borrow().client.has_own_queue()
     }
 
     #[cfg(feature = "gui")]
@@ -51,9 +56,9 @@ impl<D: Clone> WorkerPool<D> {
             let mut granted = None;
             self.state.send_if_modified(|state| {
                 let budget = state.config.weighted_concurrency_budget();
-                if state.active >= state.config.max_workers_bounded()
-                    || state.weight_in_use + weight.min(budget) > budget
-                {
+                let is_full = state.active >= state.config.max_workers_bounded()
+                    || state.weight_in_use + weight.min(budget) > budget;
+                if is_full && !state.client.has_own_queue() {
                     return false;
                 }
 

@@ -6,13 +6,14 @@
 - `src/config/` contains the settings, app folders and proxy parsing.
 - `src/session/` contains the transfer session shared by the GUI and CLI, and saved downloads.
 - `android/` contains the Android app, a Cargo workspace of its own that builds the shared GUI with a fork of iced.
+- `ios/` contains the iOS app, built the same way with an Xcode project. Its fork of iced is the `ios` branch of https://github.com/chanderlud/iced.
 - `docs/solutions/` stores documented solutions to past problems and practices, organized by category with YAML frontmatter (`module`, `tags`, `problem_type`); relevant when implementing or debugging in documented areas.
 - `docs/CONCEPTS.md` stores shared project vocabulary and is the only canonical location for concepts documentation.
 
 ## Development Rules
 
 - Run `cargo fmt` and `cargo clippy` after editing Rust code, resolve lints where reasonable. In `android/`, run `cargo fmt` and `cargo ndk --platform 26 -t arm64-v8a clippy`.
-- When a dependency changes in `Cargo.toml`, update `android/Cargo.lock` too. Its builds use `--locked`.
+- When a dependency changes in `Cargo.toml`, update `android/Cargo.lock` and `ios/Cargo.lock` too. Their builds use `--locked`.
 - Prefer `cargo nextest run` for Rust tests when `cargo-nextest` is available; otherwise use `cargo test`.
 
 ## Test Organization

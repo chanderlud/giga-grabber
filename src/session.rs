@@ -186,7 +186,7 @@ impl<D: DownloadDriver> TransferSession<D> {
             added += 1;
         }
 
-        if added > 0 && self.worker.is_none() {
+        if added > 0 && (self.worker.is_none() || self.pool.has_own_queue()) {
             self.start_workers()?;
         }
 
@@ -290,11 +290,12 @@ impl<D: DownloadDriver> TransferSession<D> {
         });
         // Reuse existing tasks after a shrink. Admission enforces the current
         // limit even while transfers started under the old limit are finishing.
-        let additional = self
-            .pool
-            .config()
-            .max_workers_bounded()
-            .saturating_sub(state.handles.len());
+        let wanted = if self.pool.has_own_queue() {
+            self.transfers.len()
+        } else {
+            self.pool.config().max_workers_bounded()
+        };
+        let additional = wanted.saturating_sub(state.handles.len());
         state.handles.extend(spawn_workers(
             self.pool.clone(),
             self.download_receiver.clone(),

@@ -435,29 +435,32 @@ impl Settings {
     }
 
     fn network_section(&self, host: &Host, narrow: bool) -> Element<'_, Message> {
-        let transfers = Column::new()
-            .spacing(SETTING_SPACING)
-            .push(self.settings_slider(
-                0,
-                self.config.max_workers,
-                MIN_MAX_WORKERS as f64..=MAX_MAX_WORKERS as f64,
-                "Max workers",
-                self.config.max_workers.to_string(),
-            ))
-            .push(self.settings_slider(
-                1,
-                self.config.concurrency_budget,
-                MIN_CONCURRENCY as f64..=MAX_CONCURRENCY as f64,
-                "Concurrency budget",
-                self.config.concurrency_budget.to_string(),
-            ))
-            .push(self.settings_slider(
-                3,
-                self.config.max_retries as usize,
-                1_f64..=10_f64,
-                "Max retries",
-                self.config.max_retries.to_string(),
-            ));
+        let mut transfers = Column::new().spacing(SETTING_SPACING);
+        // The system decides how many of its downloads run at once.
+        if host.system_downloads_for(&self.config).is_none() {
+            transfers = transfers
+                .push(self.settings_slider(
+                    0,
+                    self.config.max_workers,
+                    MIN_MAX_WORKERS as f64..=MAX_MAX_WORKERS as f64,
+                    "Max workers",
+                    self.config.max_workers.to_string(),
+                ))
+                .push(self.settings_slider(
+                    1,
+                    self.config.concurrency_budget,
+                    MIN_CONCURRENCY as f64..=MAX_CONCURRENCY as f64,
+                    "Concurrency budget",
+                    self.config.concurrency_budget.to_string(),
+                ));
+        }
+        let transfers = transfers.push(self.settings_slider(
+            3,
+            self.config.max_retries as usize,
+            1_f64..=10_f64,
+            "Max retries",
+            self.config.max_retries.to_string(),
+        ));
 
         let timing = Column::new()
             .spacing(SETTING_SPACING)
